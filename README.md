@@ -3,7 +3,9 @@
 An out-of-tree Linux kernel module that exposes the CPU temperature sensor
 of Loongson-3 LoongArch processors (3A5000, 3A6000 and relatives) as a hwmon
 device, so that "/sys/class/hwmon" and `sensors` work on boards whose
-firmware provides no ACPI thermal zone.
+firmware provides no ACPI thermal zone, and a cpufreq driver for the same
+processors on firmware with the older SMC interface (see "CPU frequency
+scaling" below).
 
 The driver reads `LOONGARCH_IOCSR_CPUTEMP` (IOCSR offset 0x428) on a CPU of
 each package, takes the low 8 bits as a signed byte of degrees Celsius and
@@ -20,15 +22,21 @@ down because the ACPI thermal zone was meant to cover it, but some boards
 **AI Disclosure:**
 - **Authorship:** AI-generated
 - **Models:** claude-opus-5-5 (Anthropic)
-- **Scope:** AI wrote the driver, build files and this README from
-  investigation notes the user supplied, and built and tested the module on
-  a 3A6000 machine.
+- **Scope:** AI wrote the drivers, build files and this README from
+  investigation notes the user supplied, and built and tested the modules
+  on a 3A6000 machine. The cpufreq driver is Linux's loongson3_cpufreq with
+  Yao Zi's patch merged in and AI-written fixes.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
   - openEuler OLK-6.6 version of the patch:
     <https://mailweb.openeuler.org/archives/list/kernel@openeuler.org/thread/5OIIPSMNJ7RAGTSEEW7EO4H4XPSFCC3F/>
   - akms: <https://github.com/jirutka/akms>
+  - "cpufreq: loongson3: Support older SMC firmware" v1:
+    <https://patchew.org/linux/20250623123321.5622-1-ziyao@disroot.org>
+  - Loongson's old ACPI cpufreq driver (openEuler OLK-5.10), for the SMC-0
+    request layout:
+    <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
 
 ## Files
 
@@ -85,5 +93,64 @@ On a 3A6000 (one package) under Alpine's 6.18 kernel it read 36 to 39 °C at
 idle and rose to 54 °C after 40 seconds of load on all 8 CPUs, falling back
 once the load stopped. The decoding has not been compared against a
 temperature shown by the firmware setup screen.
+
+## CPU frequency scaling (cpufreq/)
+
+Linux's `loongson3_cpufreq` fails on firmware whose SMC (the mailbox at
+IOCSR 0x51c that the firmware answers) implements the older interface:
+`CMD_GET_VERSION` returns 0, the probe takes that as "no SMC" and logs
+"probe with driver loongson3_cpufreq failed with error -1". This firmware
+has no commands to read the frequency table or the current level. It
+only takes a level to set (0x21) and reports the range of levels (0x22).
+
+"cpufreq/loongson3_cpufreq_smc0.c" is Linux 6.18.65's driver with Yao Zi's
+unmerged "cpufreq: loongson3: Support older SMC firmware" (v1, June 2025)
+merged in, plus fixes:
+
+- **Request layout:** The firmware reads the CPU ID from bits 0-3 and the
+  level from bits 4-7, as Loongson's old ACPI cpufreq driver writes them.
+  The patch was written when the message's `id` field was 4 bits wide.
+  Since 6.18 widened it to 8 bits, the patch's level lands in bits 8-11,
+  where the firmware ignores it: every request is acknowledged and nothing
+  changes.
+- **CPU ID:** The ID is the physical CPU (thread) number from
+  `cpu_logical_map()`; both threads of a core change together.
+- **Level list:** The `smc0_levels` parameter limits the table to the
+  levels the firmware runs at the speed the driver assumes (the clock times
+  1/8 per step below the fastest level).
+- **Module name:** The module is named `loongson3_cpufreq_smc0` so that it
+  can be built out of tree. The stock `loongson3_cpufreq` binds the same
+  device and must be blacklisted.
+
+Measured on a 3A6000 (firmware 1203, levels 3 to 10 reported) with a
+dependent-add loop, as a fraction of full speed:
+
+| Level    | 3   | 4   | 5   | 6   | 7   | 8   | 9   | 10  |
+|----------|-----|-----|-----|-----|-----|-----|-----|-----|
+| Expected | 8/8 | 7/8 | 6/8 | 5/8 | 4/8 | 3/8 | 2/8 | 1/8 |
+| Measured | 8/8 | 7/8 | 6/8 | 5/8 | 8/8 | 7/8 | 1/8 | 1/8 |
+
+With `smc0_levels=3,4,5,6,10` the table is 2500, 2187.5, 1875, 1562.5 and
+312.5 MHz, and every entry measured at its stated speed on all 8 CPUs.
+Under schedutil, 8 processes hashing a 64 MiB file in bursts for 4 minutes
+(2,202 hashes while the cores moved between levels) produced no wrong
+checksum and no kernel messages.
+
+Files:
+
+- cpufreq/loongson3_cpufreq_smc0.c: the driver.
+- cpufreq/Makefile, cpufreq/AKMBUILD: build and akms recipe, as for the
+  hwmon driver.
+- cpufreq/loongson3-cpufreq-smc0.conf: for "/etc/modprobe.d": blacklists
+  the stock driver and sets the level list measured above.
+- cpufreq/cpufreq-governor.start: for "/etc/local.d" (the OpenRC `local`
+  service): switches every policy to schedutil at boot. Alpine's kernel
+  defaults to the performance governor, which never lowers the clock.
+
+Install as for the hwmon driver, with the source directory
+"/usr/src/loongson3-cpufreq-smc0-0.1", then copy the two configuration
+files into place. To find the levels another firmware honors, set each
+level in turn with the userspace governor and time a fixed loop on that
+CPU.
 
 [akms]: https://github.com/jirutka/akms

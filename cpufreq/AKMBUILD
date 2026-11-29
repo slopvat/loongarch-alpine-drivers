@@ -1,0 +1,5 @@
+# AI Disclosure: AI-generated (claude-opus-5-5); akms recipe that rebuilds
+# loongson3_cpufreq_smc0 for every installed kernel. See ../README.md.
+modname=loongson3-cpufreq-smc0
+modver=0.1
+built_modules="loongson3_cpufreq_smc0.ko"
