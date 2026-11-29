@@ -1,0 +1,5 @@
+# AI Disclosure: AI-generated (claude-opus-5-5); akms recipe that rebuilds
+# loongson_cpu_hwmon for every installed kernel. See README.md.
+modname=loongson-cpu-hwmon
+modver=0.1
+built_modules="loongson_cpu_hwmon.ko"
