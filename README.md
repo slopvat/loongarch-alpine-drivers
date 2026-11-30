@@ -36,26 +36,46 @@ Building and Installing
 
 Each folder has a Makefile for building against installed kernel headers and
 an AKMBUILD recipe for [akms][akms] (Alpine Kernel Module Support), which
-rebuilds the module whenever a new kernel is installed.
+rebuilds the module whenever a new kernel is installed. The Makefile at the top
+of the repository drives both.
 
 On Alpine Linux, install the kernel headers and akms ("linux-lts-dev" for the
-"lts" kernel), copy a folder's sources into "/usr/src" under the name and
-version its AKMBUILD gives, then let akms build and install them. The sections
-below give the commands for each module, which are run as root from the
-module's folder.
+"lts" kernel), then run `make install` as root. It copies each module's sources
+into "/usr/src" under the name and version its AKMBUILD gives, has akms build
+and install them, installs the configuration files described below and loads
+the modules in place of whatever versions were loaded. Running it again after
+editing the sources rebuilds and reloads them.
 
     $ apk add akms linux-lts-dev
+    $ make install
 
-On other distributions, build the module in its folder against the running
-kernel's headers and load the result. Set "KERNEL_DIR" to build against
-another kernel tree.
+On other distributions, build the modules against the running kernel's headers
+with `make` and load them by hand. Set "KERNEL_DIR" to build against another
+kernel tree.
 
-    $ cd hwmon
     $ make
-    $ insmod loongson_cpu_hwmon.ko
+    $ insmod hwmon/loongson_cpu_hwmon.ko
 
 The modules are unsigned, so loading one taints the kernel ("module
 verification failed"). Alpine kernels don't enforce signatures.
+
+### Makefile Targets ###
+
+- **all:** Build both modules in their folders. This is the default target.
+- **hwmon, cpufreq:** Build one module.
+- **clean:** Remove the build artifacts from both folders.
+- **install:** Run "install-hwmon" and "install-cpufreq".
+- **install-hwmon, install-cpufreq:** Install one module with akms along with
+  its configuration files, then load it.
+- **uninstall:** Run "uninstall-hwmon" and "uninstall-cpufreq".
+- **uninstall-hwmon, uninstall-cpufreq:** Unload one module, then remove it
+  and its configuration files. "uninstall-cpufreq" loads the stock
+  "loongson3_cpufreq" again and leaves the OpenRC "local" service in the
+  default runlevel.
+
+The install locations can be changed with "SRC_DIR" (default "/usr/src"),
+"MODULES_LOAD_DIR" ("/etc/modules-load.d"), "MODPROBE_DIR" ("/etc/modprobe.d")
+and "LOCAL_DIR" ("/etc/local.d").
 
   [akms]: https://github.com/jirutka/akms
 
@@ -83,12 +103,8 @@ the Loongson 3A6000 CoreBoard XC LS3A6M) ship firmware without one.
 
 **Installation:**
 
-    $ install -d /usr/src/loongson-cpu-hwmon-0.1
-    $ install -m 644 loongson_cpu_hwmon.c Makefile AKMBUILD \
-        /usr/src/loongson-cpu-hwmon-0.1/
-    $ akms install loongson-cpu-hwmon-0.1
-    $ install -m 644 loongson-cpu-hwmon.conf /etc/modules-load.d/
-    $ modprobe loongson_cpu_hwmon
+    $ make install-hwmon
+    ...
     $ sensors
     cpu_hwmon-isa-0000
     Adapter: ISA adapter
@@ -154,19 +170,14 @@ turn with the userspace governor, and time a fixed loop on that CPU.
 
 **Installation:**
 
-    $ install -d /usr/src/loongson3-cpufreq-smc0-0.1
-    $ install -m 644 loongson3_cpufreq_smc0.c Makefile AKMBUILD \
-        /usr/src/loongson3-cpufreq-smc0-0.1/
-    $ akms install loongson3-cpufreq-smc0-0.1
-    $ install -m 644 loongson3-cpufreq-smc0.conf /etc/modprobe.d/
-    $ install -m 755 cpufreq-governor.start /etc/local.d/
-    $ rc-update add local default
+"install-cpufreq" also adds the OpenRC "local" service to the default runlevel
+so that the governor script runs at boot, unloads the stock
+"loongson3_cpufreq" and runs the governor script once.
 
-Then reboot, or unload the stock driver and load this one:
-
-    $ rmmod loongson3_cpufreq
-    $ modprobe loongson3_cpufreq_smc0
-    $ /etc/local.d/cpufreq-governor.start
+    $ make install-cpufreq
+    ...
+    $ cat /sys/devices/system/cpu/cpufreq/policy0/scaling_driver
+    loongson3
 
 ### Reading and Setting the Frequency ###
 
