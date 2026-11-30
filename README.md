@@ -11,6 +11,8 @@ own folder and is built separately:
 - **cpufreq/:** "loongson3_cpufreq_smc0" is a CPU frequency scaling driver for
   firmware with the older SMC interface on which Linux's own
   "loongson3_cpufreq" fails.
+- **beeper/:** "loongson_ls7a_beeper" plays the PC speaker's bells and tones
+  on the board buzzer that LS7A boards wire to a bridge GPIO line.
 
 **AI Disclosure:**
 - **Authorship:** AI-generated
@@ -30,6 +32,8 @@ own folder and is built separately:
   - Loongson's old ACPI cpufreq driver (openEuler OLK-5.10), for the SMC-0
     request layout:
     <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
+  - Loongson CPU unified system architecture specification V4.3, for the
+    buzzer GPIO: <https://www.loongson.cn/uploads/images/2026011515231314718.龙芯%20CPU%20统一系统架构规范(适用于%20LA%20架构通用%20PC、服务器系列)V4.3.pdf>
 
 Building and Installing
 -----------------------
@@ -37,7 +41,7 @@ Building and Installing
 Each folder has a Makefile for building against installed kernel headers and
 an AKMBUILD recipe for [akms][akms] (Alpine Kernel Module Support), which
 rebuilds the module whenever a new kernel is installed. The Makefile at the top
-of the repository drives both.
+of the repository drives all of them.
 
 On Alpine Linux, install the kernel headers and akms ("linux-lts-dev" for the
 "lts" kernel), then run `make install` as root. It copies each module's sources
@@ -61,16 +65,17 @@ verification failed"). Alpine kernels don't enforce signatures.
 
 ### Makefile Targets ###
 
-- **all:** Build both modules in their folders. This is the default target.
-- **hwmon, cpufreq:** Build one module.
-- **clean:** Remove the build artifacts from both folders.
-- **install:** Run "install-hwmon" and "install-cpufreq".
-- **install-hwmon, install-cpufreq:** Install one module with akms along with
-  its configuration files, then load it.
-- **uninstall:** Run "uninstall-hwmon" and "uninstall-cpufreq".
-- **uninstall-hwmon, uninstall-cpufreq:** Unload one module, then remove it
-  and its configuration files. "uninstall-cpufreq" loads the stock
-  "loongson3_cpufreq" again and leaves the OpenRC "local" service in the
+- **all:** Build every module in its folder. This is the default target.
+- **hwmon, cpufreq, beeper:** Build one module.
+- **clean:** Remove the build artifacts from every folder.
+- **install:** Run "install-hwmon", "install-cpufreq" and "install-beeper".
+- **install-hwmon, install-cpufreq, install-beeper:** Install one module with
+  akms along with its configuration files, then load it.
+- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq" and
+  "uninstall-beeper".
+- **uninstall-hwmon, uninstall-cpufreq, uninstall-beeper:** Unload one module,
+  then remove it and its configuration files. "uninstall-cpufreq" loads the
+  stock "loongson3_cpufreq" again and leaves the OpenRC "local" service in the
   default runlevel.
 
 The install locations can be changed with "SRC_DIR" (default "/usr/src"),
@@ -231,3 +236,42 @@ MHz:
 
 None of these settings survive a reboot. To keep one, add it to
 "/etc/local.d/cpufreq-governor.start".
+
+PC Speaker (beeper/)
+--------------------
+
+Loongson's board conventions (the Loongson CPU unified system architecture
+specification, section 6) reserve LS7A GPIO0 for the board's buzzer, active
+low. Firmware describes no PC speaker device, and Linux's own PC speaker driver
+doesn't support LoongArch. On the Loongson 3A6000 CoreBoard XC LS3A6M, the
+buzzer is passive: it is silent at either steady level and sounds only while
+the line toggles.
+
+"loongson_ls7a_beeper" toggles the line from a high-resolution timer at the
+requested pitch, from 20 Hz to 20 kHz, and leaves it low, where the firmware
+leaves it, when silent. It registers as "pcspkr" with the PC speaker's bell and
+tone input events, so the console bell, beep and other tools that open
+"/dev/input/by-path/platform-pcspkr-event-spkr" work unchanged. The timer fires
+twice per cycle of the tone while it sounds and not at all otherwise. On other
+boards, the "gpio_chip" (default "ls7a_gpio") and "gpio_line" (default 0)
+module parameters select the line.
+
+Sampling the line on a 3A6000 showed it toggling at 440, 998 and 3000 Hz for
+those tones and at 997 Hz for the bell, which plays 1000 Hz.
+
+**Files:**
+- **loongson_ls7a_beeper.c:** The driver.
+- **Makefile, AKMBUILD:** Build file and akms recipe.
+- **loongson-ls7a-beeper.conf:** Loads the module at boot when installed in
+  "/etc/modules-load.d". The buzzer has no firmware description, so nothing
+  loads the module on demand.
+
+**Installation:**
+
+The beep program is in Alpine's "beep" package.
+
+    $ make install-beeper
+    ...
+    $ apk add beep
+    ...
+    $ beep -f 600 -l 150 -r 2

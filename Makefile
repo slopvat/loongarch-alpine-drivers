@@ -1,4 +1,4 @@
-# Builds and installs the LoongArch drivers in hwmon/ and cpufreq/. The
+# Builds and installs the LoongArch drivers, one module per folder. The
 # install targets are for Alpine Linux: they copy each module's sources into
 # SRC_DIR, build and install them with akms, install the configuration files
 # and load the module in place of whatever version was loaded. See README.md.
@@ -14,18 +14,19 @@ MODULES_LOAD_DIR = /etc/modules-load.d
 MODPROBE_DIR = /etc/modprobe.d
 LOCAL_DIR = /etc/local.d
 
-all: hwmon cpufreq
+all: hwmon cpufreq beeper
 
 .FORCE:
 
-hwmon cpufreq: .FORCE
+hwmon cpufreq beeper: .FORCE
 	cd $@ && $(MAKE)
 
 clean:
 	cd hwmon && $(MAKE) clean
 	cd cpufreq && $(MAKE) clean
+	cd beeper && $(MAKE) clean
 
-install: install-hwmon install-cpufreq
+install: install-hwmon install-cpufreq install-beeper
 
 # The sources go into a directory named after the AKMBUILD's module name and
 # version, which is what akms looks for. "-r" rebuilds a version that is
@@ -63,7 +64,20 @@ install-cpufreq:
 	modprobe loongson3_cpufreq_smc0
 	$(LOCAL_DIR)/cpufreq-governor.start
 
-uninstall: uninstall-hwmon uninstall-cpufreq
+install-beeper:
+	cd beeper && . ./AKMBUILD && \
+	install -d "$(SRC_DIR)/$$modname-$$modver" && \
+	install -m 644 loongson_ls7a_beeper.c Makefile AKMBUILD \
+		"$(SRC_DIR)/$$modname-$$modver/" && \
+	akms install -r "$(SRC_DIR)/$$modname-$$modver"
+	install -d $(MODULES_LOAD_DIR)
+	install -m 644 beeper/loongson-ls7a-beeper.conf $(MODULES_LOAD_DIR)/
+	if [ -d /sys/module/loongson_ls7a_beeper ]; then \
+		rmmod loongson_ls7a_beeper; \
+	fi
+	modprobe loongson_ls7a_beeper
+
+uninstall: uninstall-hwmon uninstall-cpufreq uninstall-beeper
 
 uninstall-hwmon:
 	if [ -d /sys/module/loongson_cpu_hwmon ]; then \
@@ -86,3 +100,12 @@ uninstall-cpufreq:
 	rm -f $(MODPROBE_DIR)/loongson3-cpufreq-smc0.conf
 	rm -f $(LOCAL_DIR)/cpufreq-governor.start
 	modprobe loongson3_cpufreq
+
+uninstall-beeper:
+	if [ -d /sys/module/loongson_ls7a_beeper ]; then \
+		rmmod loongson_ls7a_beeper; \
+	fi
+	cd beeper && . ./AKMBUILD && \
+	akms uninstall "$$modname" && \
+	rm -rf "$(SRC_DIR)/$$modname-$$modver"
+	rm -f $(MODULES_LOAD_DIR)/loongson-ls7a-beeper.conf
