@@ -11,6 +11,8 @@ own folder and is built separately:
 - **cpufreq/:** "loongson3_cpufreq_smc0" is a CPU frequency scaling driver for
   firmware with the older SMC interface on which Linux's own
   "loongson3_cpufreq" fails.
+- **fan/:** "loongson_ls7a_fan" reports fan speeds and sets fan duty cycles on
+  boards that wire their fan headers to the LS7A bridge's PWM controller.
 - **beeper/:** "loongson_ls7a_beeper" plays the PC speaker's bells and tones
   on the board buzzer that LS7A boards wire to a bridge GPIO line.
 - **thermal/:** "loongson_ls7a_thermal" reports the temperature of the
@@ -24,7 +26,8 @@ own folder and is built separately:
 - **Scope:** AI wrote the drivers, build files and this README from
   investigation notes the user supplied, and built and tested the modules on a
   3A6000 machine. The cpufreq driver is Linux's loongson3_cpufreq with Yao Zi's
-  patch merged in and AI-written fixes.
+  patch merged in and AI-written fixes. The fan driver was written from
+  register measurements on the same machine.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
@@ -72,19 +75,20 @@ verification failed"). Alpine kernels don't enforce signatures.
 ### Makefile Targets ###
 
 - **all:** Build every module in its folder. This is the default target.
-- **hwmon, cpufreq, beeper, thermal, flash:** Build one module.
+- **hwmon, cpufreq, fan, beeper, thermal, flash:** Build one module.
 - **clean:** Remove the build artifacts from every folder.
-- **install:** Run "install-hwmon", "install-cpufreq", "install-beeper",
-  "install-thermal" and "install-flash".
-- **install-hwmon, install-cpufreq, install-beeper, install-thermal,
-  install-flash:** Install one module with akms along with its configuration
-  files, then load it.
-- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq",
+- **install:** Run "install-hwmon", "install-cpufreq", "install-fan",
+  "install-beeper", "install-thermal" and "install-flash".
+- **install-hwmon, install-cpufreq, install-fan, install-beeper,
+  install-thermal, install-flash:** Install one module with akms along with its
+  configuration files, then load it.
+- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq", "uninstall-fan",
   "uninstall-beeper", "uninstall-thermal" and "uninstall-flash".
-- **uninstall-hwmon, uninstall-cpufreq, uninstall-beeper, uninstall-thermal,
-  uninstall-flash:** Unload one module, then remove it and its configuration
-  files. "uninstall-cpufreq" loads the stock "loongson3_cpufreq" again and
-  leaves the OpenRC "local" service in the default runlevel.
+- **uninstall-hwmon, uninstall-cpufreq, uninstall-fan, uninstall-beeper,
+  uninstall-thermal, uninstall-flash:** Unload one module, then remove it and
+  its configuration files. "uninstall-cpufreq" loads the stock
+  "loongson3_cpufreq" again and leaves the OpenRC "local" service in the
+  default runlevel. "uninstall-fan" loads "pwm_loongson" again.
 
 The install locations can be changed with "SRC_DIR" (default "/usr/src"),
 "MODULES_LOAD_DIR" ("/etc/modules-load.d"), "MODPROBE_DIR" ("/etc/modprobe.d")
@@ -244,6 +248,78 @@ MHz:
 
 None of these settings survive a reboot. To keep one, add it to
 "/etc/local.d/cpufreq-governor.start".
+
+Fans (fan/)
+-----------
+
+The LS7A bridge has four PWM channels (ACPI devices "LOON0006" with "_UID" 0
+to 3). On the Loongson 3A6000 CoreBoard XC LS3A6M, the firmware sets channels 0
+and 3 up as 25 kHz outputs and channels 1 and 2 to measure an input period,
+which is how the board's two fan headers are wired: one channel drives a fan's
+PWM pin and another measures its tachometer signal. Linux's "pwm-loongson"
+binds the channels as generic PWM outputs, which can't read a fan's speed, and
+nothing adjusts the firmware's fixed duty cycle. "loongson_ls7a_fan" binds the
+four channels in its place and presents them as one hwmon device named
+"ls7a_fan":
+
+- **fanN_input:** The fan's speed in RPM, from the measured tachometer period.
+- **fanN_pulses:** Tachometer pulses per revolution (1 to 4) used for
+  "fanN_input". The "pulses" module parameter sets the initial value for both
+  fans.
+- **pwmN:** The fan's duty cycle from 0 to 255.
+
+The channel registers hold the time the output is off, so the driver converts
+between that and the duty cycle. Loading or unloading the driver doesn't change
+a fan's duty cycle. Fan 1 uses channel 0 to drive and channel 1 to measure, and
+fan 2 uses channels 3 and 2. Loongson's board conventions (the unified system
+architecture specification, section 6) assign channel 0 to the CPU fan and
+channel 1 to its speed. The "pwm_channel" and "tach_channel" module parameters
+change the channels (`pwm_channel=0,3 tach_channel=1,2` is the default).
+
+These are the speeds a 3A6000 CPU cooler on the first header ran at, with 2
+pulses per revolution, which a tachometer confirmed:
+
+    Duty cycle   100%   90%    70%    50%    30%    20%    0%
+    ----------   ----   ----   ----   ----   ----   ----   ----
+    RPM          4781   4539   3740   2524   1240   1134   1103
+
+The fan never stops: below about 20%, it stays at its minimum speed. The
+firmware's setting, 36%, ran it at about 1,600 RPM. The firmware doesn't change
+the duty cycle while the system runs, so a value set by the driver stays set.
+The pairing of channels 2 and 3 with the second header and what the measured
+period reads after a fan stops have not been verified.
+
+**Files:**
+- **loongson_ls7a_fan.c:** The driver.
+- **Makefile, AKMBUILD:** Build file and akms recipe.
+- **loongson-ls7a-fan.conf:** Blacklists "pwm_loongson" and sets the pulses per
+  revolution when installed in "/etc/modprobe.d".
+
+**Installation:**
+
+    $ make install-fan
+    ...
+    $ sensors 'ls7a_fan-*'
+    ls7a_fan-isa-0000
+    Adapter: ISA adapter
+    fan1:        1575 RPM
+    fan2:           0 RPM
+
+### Setting the Fan Speed ###
+
+The files are in the "ls7a_fan" hwmon directory, whose number varies. This sets
+the first fan to 50%:
+
+    $ cd "$(dirname "$(grep -l ls7a_fan /sys/class/hwmon/hwmon*/name)")"
+    $ cat pwm1 fan1_input
+    92
+    1575
+    $ echo 128 > pwm1
+    $ cat fan1_input
+    2547
+
+The setting doesn't survive a reboot; the firmware sets its own duty cycle at
+boot.
 
 PC Speaker (beeper/)
 --------------------

@@ -14,22 +14,23 @@ MODULES_LOAD_DIR = /etc/modules-load.d
 MODPROBE_DIR = /etc/modprobe.d
 LOCAL_DIR = /etc/local.d
 
-all: hwmon cpufreq beeper thermal flash
+all: hwmon cpufreq fan beeper thermal flash
 
 .FORCE:
 
-hwmon cpufreq beeper thermal flash: .FORCE
+hwmon cpufreq fan beeper thermal flash: .FORCE
 	cd $@ && $(MAKE)
 
 clean:
 	cd hwmon && $(MAKE) clean
 	cd cpufreq && $(MAKE) clean
+	cd fan && $(MAKE) clean
 	cd beeper && $(MAKE) clean
 	cd thermal && $(MAKE) clean
 	cd flash && $(MAKE) clean
 
-install: install-hwmon install-cpufreq install-beeper install-thermal \
-	install-flash
+install: install-hwmon install-cpufreq install-fan install-beeper \
+	install-thermal install-flash
 
 # The sources go into a directory named after the AKMBUILD's module name and
 # version, which is what akms looks for. "-r" rebuilds a version that is
@@ -66,6 +67,23 @@ install-cpufreq:
 	done
 	modprobe loongson3_cpufreq_smc0
 	$(LOCAL_DIR)/cpufreq-governor.start
+
+# pwm-loongson holds the PWM channels until it is unloaded; neither driver
+# changes the fans' duty cycle when it is loaded or unloaded.
+install-fan:
+	cd fan && . ./AKMBUILD && \
+	install -d "$(SRC_DIR)/$$modname-$$modver" && \
+	install -m 644 loongson_ls7a_fan.c Makefile AKMBUILD \
+		"$(SRC_DIR)/$$modname-$$modver/" && \
+	akms install -r "$(SRC_DIR)/$$modname-$$modver"
+	install -d $(MODPROBE_DIR)
+	install -m 644 fan/loongson-ls7a-fan.conf $(MODPROBE_DIR)/
+	for module in pwm_loongson loongson_ls7a_fan; do \
+		if [ -d "/sys/module/$$module" ]; then \
+			rmmod "$$module" || exit; \
+		fi; \
+	done
+	modprobe loongson_ls7a_fan
 
 install-beeper:
 	cd beeper && . ./AKMBUILD && \
@@ -106,7 +124,7 @@ install-flash:
 	fi
 	modprobe loongson_ls7a_flash
 
-uninstall: uninstall-hwmon uninstall-cpufreq uninstall-beeper \
+uninstall: uninstall-hwmon uninstall-cpufreq uninstall-fan uninstall-beeper \
 	uninstall-thermal uninstall-flash
 
 uninstall-hwmon:
@@ -130,6 +148,16 @@ uninstall-cpufreq:
 	rm -f $(MODPROBE_DIR)/loongson3-cpufreq-smc0.conf
 	rm -f $(LOCAL_DIR)/cpufreq-governor.start
 	modprobe loongson3_cpufreq
+
+uninstall-fan:
+	if [ -d /sys/module/loongson_ls7a_fan ]; then \
+		rmmod loongson_ls7a_fan; \
+	fi
+	cd fan && . ./AKMBUILD && \
+	akms uninstall "$$modname" && \
+	rm -rf "$(SRC_DIR)/$$modname-$$modver"
+	rm -f $(MODPROBE_DIR)/loongson-ls7a-fan.conf
+	modprobe pwm_loongson
 
 uninstall-beeper:
 	if [ -d /sys/module/loongson_ls7a_beeper ]; then \
