@@ -1,23 +1,15 @@
-# loongson-cpu-hwmon
+# loongarch-drivers
 
-An out-of-tree Linux kernel module that exposes the CPU temperature sensor
-of Loongson-3 LoongArch processors (3A5000, 3A6000 and relatives) as a hwmon
-device, so that "/sys/class/hwmon" and `sensors` work on boards whose
-firmware provides no ACPI thermal zone, and a cpufreq driver for the same
-processors on firmware with the older SMC interface (see "CPU frequency
-scaling" below).
+Out-of-tree Linux kernel modules for Loongson-3 LoongArch processors
+(3A5000, 3A6000 and relatives), each in its own folder and built as its own
+module:
 
-The driver reads `LOONGARCH_IOCSR_CPUTEMP` (IOCSR offset 0x428) on a CPU of
-each package, takes the low 8 bits as a signed byte of degrees Celsius and
-reports it as `tempN_input` with a `Package N` label. The hwmon device is
-named `cpu_hwmon`, the name used by the unmerged upstream patch it is based
-on ("LoongArch: Add CPU HWMon platform driver", Huacai Chen, 2022, later
-carried in openEuler's OLK-6.6 kernel). Unlike that patch, it never powers
-the machine off: it only reports.
-
-Mainline Linux has no driver for this sensor. The upstream patch was turned
-down because the ACPI thermal zone was meant to cover it, but some boards
-(e.g. the Loongson 3A6000 CoreBoard XC LS3A6M) ship firmware without one.
+- **hwmon/:** `loongson_cpu_hwmon`, which exposes the CPU temperature
+  sensor as a hwmon device, so that "/sys/class/hwmon" and `sensors` work
+  on boards whose firmware provides no ACPI thermal zone.
+- **cpufreq/:** `loongson3_cpufreq_smc0`, a CPU frequency scaling driver
+  for firmware with the older SMC interface, on which Linux's own
+  `loongson3_cpufreq` fails.
 
 **AI Disclosure:**
 - **Authorship:** AI-generated
@@ -38,22 +30,59 @@ down because the ACPI thermal zone was meant to cover it, but some boards
     request layout:
     <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
 
-## Files
+## Building and installing
 
-- loongson_cpu_hwmon.c: the driver.
-- Makefile: kbuild glue for building against installed kernel headers.
-- AKMBUILD: recipe for [akms][akms] (Alpine Kernel Module Support), which
-  rebuilds the module whenever a new kernel is installed.
-- loongson-cpu-hwmon.conf: loads the module at boot. Nothing references the
-  device the module creates, so it is never loaded on demand.
+Each folder holds a Makefile for building against installed kernel headers
+and an AKMBUILD recipe for [akms][akms] (Alpine Kernel Module Support),
+which rebuilds the module whenever a new kernel is installed.
 
-## Installing on Alpine Linux
-
-Install the kernel headers and akms (`linux-lts-dev` for the `lts` kernel),
-copy the sources into "/usr/src" and let akms build and install them:
+On Alpine Linux, install the kernel headers and akms (`linux-lts-dev` for
+the `lts` kernel), copy a folder's sources into "/usr/src" under the name
+and version its AKMBUILD gives, and let akms build and install them. The
+sections below give the commands for each module.
 
 ```sh
 apk add akms linux-lts-dev
+```
+
+On other distributions, build in the module's folder against the running
+kernel's headers and load the result (set `KERNEL_DIR` to build against
+another kernel tree):
+
+```sh
+cd hwmon
+make
+insmod loongson_cpu_hwmon.ko
+```
+
+The modules are unsigned, so loading one taints the kernel ("module
+verification failed"); Alpine kernels don't enforce signatures.
+
+## CPU temperature (hwmon/)
+
+The driver reads `LOONGARCH_IOCSR_CPUTEMP` (IOCSR offset 0x428) on a CPU of
+each package, takes the low 8 bits as a signed byte of degrees Celsius and
+reports it as `tempN_input` with a `Package N` label. The hwmon device is
+named `cpu_hwmon`, the name used by the unmerged upstream patch it is based
+on ("LoongArch: Add CPU HWMon platform driver", Huacai Chen, 2022, later
+carried in openEuler's OLK-6.6 kernel). Unlike that patch, it never powers
+the machine off: it only reports.
+
+Mainline Linux has no driver for this sensor. The upstream patch was turned
+down because the ACPI thermal zone was meant to cover it, but some boards
+(e.g. the Loongson 3A6000 CoreBoard XC LS3A6M) ship firmware without one.
+
+Files:
+
+- hwmon/loongson_cpu_hwmon.c: the driver.
+- hwmon/Makefile, hwmon/AKMBUILD: build and akms recipe.
+- hwmon/loongson-cpu-hwmon.conf: for "/etc/modules-load.d": loads the
+  module at boot. Nothing references the device the module creates, so it
+  is never loaded on demand.
+
+Install on Alpine Linux, from the hwmon folder:
+
+```sh
 install -d /usr/src/loongson-cpu-hwmon-0.1
 install -m 644 loongson_cpu_hwmon.c Makefile AKMBUILD \
     /usr/src/loongson-cpu-hwmon-0.1/
@@ -62,22 +91,7 @@ install -m 644 loongson-cpu-hwmon.conf /etc/modules-load.d/
 modprobe loongson_cpu_hwmon
 ```
 
-The module is unsigned, so loading it taints the kernel ("module
-verification failed"); Alpine kernels don't enforce signatures.
-
-## Building by hand
-
-On other distributions, build against the running kernel's headers and load
-the result:
-
-```sh
-make
-insmod loongson_cpu_hwmon.ko
-```
-
-Set `KERNEL_DIR` to build against another kernel tree.
-
-## Checking it
+Check it:
 
 ```sh
 sensors
@@ -139,19 +153,36 @@ checksum and no kernel messages.
 Files:
 
 - cpufreq/loongson3_cpufreq_smc0.c: the driver.
-- cpufreq/Makefile, cpufreq/AKMBUILD: build and akms recipe, as for the
-  hwmon driver.
+- cpufreq/Makefile, cpufreq/AKMBUILD: build and akms recipe.
 - cpufreq/loongson3-cpufreq-smc0.conf: for "/etc/modprobe.d": blacklists
   the stock driver and sets the level list measured above.
 - cpufreq/cpufreq-governor.start: for "/etc/local.d" (the OpenRC `local`
   service): switches every policy to schedutil at boot. Alpine's kernel
   defaults to the performance governor, which never lowers the clock.
 
-Install as for the hwmon driver, with the source directory
-"/usr/src/loongson3-cpufreq-smc0-0.1", then copy the two configuration
-files into place. To find the levels another firmware honors, set each
-level in turn with the userspace governor and time a fixed loop on that
-CPU.
+Install on Alpine Linux, from the cpufreq folder. The governor script
+needs the OpenRC `local` service in the default runlevel:
+
+```sh
+install -d /usr/src/loongson3-cpufreq-smc0-0.1
+install -m 644 loongson3_cpufreq_smc0.c Makefile AKMBUILD \
+    /usr/src/loongson3-cpufreq-smc0-0.1/
+akms install loongson3-cpufreq-smc0-0.1
+install -m 644 loongson3-cpufreq-smc0.conf /etc/modprobe.d/
+install -m 755 cpufreq-governor.start /etc/local.d/
+rc-update add local default
+```
+
+Reboot, or unload the stock driver and load this one:
+
+```sh
+rmmod loongson3_cpufreq
+modprobe loongson3_cpufreq_smc0
+/etc/local.d/cpufreq-governor.start
+```
+
+To find the levels another firmware honors, set each level in turn with
+the userspace governor and time a fixed loop on that CPU.
 
 ### Reading and setting the frequency
 
