@@ -15,6 +15,8 @@ own folder and is built separately:
   on the board buzzer that LS7A boards wire to a bridge GPIO line.
 - **thermal/:** "loongson_ls7a_thermal" reports the temperature of the
   LS7A2000 bridge as a thermal zone.
+- **flash/:** "loongson_ls7a_flash" exposes the LS7A bridge's board-data SPI
+  flash as a raw, read-only file.
 
 **AI Disclosure:**
 - **Authorship:** AI-generated
@@ -35,7 +37,7 @@ own folder and is built separately:
     request layout:
     <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
   - Loongson CPU unified system architecture specification V4.3, for the
-    buzzer GPIO: <https://www.loongson.cn/uploads/images/2026011515231314718.龙芯%20CPU%20统一系统架构规范(适用于%20LA%20架构通用%20PC、服务器系列)V4.3.pdf>
+    buzzer GPIO and board-data flash: <https://www.loongson.cn/uploads/images/2026011515231314718.龙芯%20CPU%20统一系统架构规范(适用于%20LA%20架构通用%20PC、服务器系列)V4.3.pdf>
   - Loongson 7A2000 bridge user manual V1.3, for the temperature sensor:
     <https://www.loongson.cn/uploads/images/2026072209584421844.龙芯7A2000独显桥片用户手册_V1.3.pdf>
 
@@ -70,18 +72,19 @@ verification failed"). Alpine kernels don't enforce signatures.
 ### Makefile Targets ###
 
 - **all:** Build every module in its folder. This is the default target.
-- **hwmon, cpufreq, beeper, thermal:** Build one module.
+- **hwmon, cpufreq, beeper, thermal, flash:** Build one module.
 - **clean:** Remove the build artifacts from every folder.
-- **install:** Run "install-hwmon", "install-cpufreq", "install-beeper" and
-  "install-thermal".
-- **install-hwmon, install-cpufreq, install-beeper, install-thermal:** Install
-  one module with akms along with its configuration files, then load it.
-- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq", "uninstall-beeper"
-  and "uninstall-thermal".
-- **uninstall-hwmon, uninstall-cpufreq, uninstall-beeper, uninstall-thermal:**
-  Unload one module, then remove it and its configuration files.
-  "uninstall-cpufreq" loads the stock "loongson3_cpufreq" again and leaves the
-  OpenRC "local" service in the default runlevel.
+- **install:** Run "install-hwmon", "install-cpufreq", "install-beeper",
+  "install-thermal" and "install-flash".
+- **install-hwmon, install-cpufreq, install-beeper, install-thermal,
+  install-flash:** Install one module with akms along with its configuration
+  files, then load it.
+- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq",
+  "uninstall-beeper", "uninstall-thermal" and "uninstall-flash".
+- **uninstall-hwmon, uninstall-cpufreq, uninstall-beeper, uninstall-thermal,
+  uninstall-flash:** Unload one module, then remove it and its configuration
+  files. "uninstall-cpufreq" loads the stock "loongson3_cpufreq" again and
+  leaves the OpenRC "local" service in the default runlevel.
 
 The install locations can be changed with "SRC_DIR" (default "/usr/src"),
 "MODULES_LOAD_DIR" ("/etc/modules-load.d"), "MODPROBE_DIR" ("/etc/modprobe.d")
@@ -327,3 +330,48 @@ idle and barely moved under CPU or disk load, which heat it little.
     /sys/class/thermal/thermal_zone0/type:ls7a
     $ cat /sys/class/thermal/thermal_zone0/temp
     49177
+
+Board-Data Flash (flash/)
+-------------------------
+
+Loongson's board conventions (the Loongson CPU unified system architecture
+specification, sections 5 and 6) put an SPI flash on chip select 0 of the LS7A
+bridge's SPI controller to hold board data: the bridge GMAC's MAC addresses,
+the integrated GPU's display parameters and the board serial number. Linux
+drives the controller ("spi-loongson-pci"), but firmware describes no device on
+it, so nothing reads the flash. "loongson_ls7a_flash" attaches a device to each
+LS7A SPI controller's chip select 0, reads the chip with only the JEDEC ID
+(0x9F) and READ (0x03) commands, and exposes all of it, unparsed, as a
+read-only nvmem device: "/sys/bus/nvmem/devices/ls7a-flash0/nvmem". The layout
+of the data differs between boards and firmware, so the driver leaves it to
+the reader.
+
+The chip's size comes from the third byte of its JEDEC ID, which most SPI NOR
+vendors set to the base-2 logarithm of the capacity; for a chip that doesn't,
+the "size" module parameter gives it in bytes. The file is readable only by
+root unless the "world_readable" module parameter is set, and "max_speed_hz"
+sets the SPI clock (default 10 MHz).
+
+On a 3A6000 board, the flash was a 512 KiB Winbond W25X40 (JEDEC ID ef 30 13)
+holding only the GMAC's MAC address in its first 6 bytes, and the file's
+contents matched the chip as read through the controller's memory-mapped
+window. Reading the whole chip took about 12 seconds at any clock from 10 to 50
+MHz: the controller driver waits for each byte, so per-byte overhead, not the
+SPI clock, sets the speed.
+
+**Files:**
+- **loongson_ls7a_flash.c:** The driver.
+- **Makefile, AKMBUILD:** Build file and akms recipe.
+- **loongson-ls7a-flash.conf:** Loads the module at boot when installed in
+  "/etc/modules-load.d". Firmware doesn't describe the flash, so nothing loads
+  the module on demand.
+
+**Installation:**
+
+    $ make install-flash
+    ...
+    $ ls -l /sys/bus/nvmem/devices/ls7a-flash0/nvmem
+    -r-------- 1 root root 524288 Nov 30 19:30 /sys/bus/nvmem/devices/ls7a-flash0/nvmem
+    $ head -c 16 /sys/bus/nvmem/devices/ls7a-flash0/nvmem | od -A x -t x1
+    000000 bc fc e7 ca 00 c0 ff ff ff ff ff ff ff ff ff ff
+    000010

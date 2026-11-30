@@ -14,11 +14,11 @@ MODULES_LOAD_DIR = /etc/modules-load.d
 MODPROBE_DIR = /etc/modprobe.d
 LOCAL_DIR = /etc/local.d
 
-all: hwmon cpufreq beeper thermal
+all: hwmon cpufreq beeper thermal flash
 
 .FORCE:
 
-hwmon cpufreq beeper thermal: .FORCE
+hwmon cpufreq beeper thermal flash: .FORCE
 	cd $@ && $(MAKE)
 
 clean:
@@ -26,8 +26,10 @@ clean:
 	cd cpufreq && $(MAKE) clean
 	cd beeper && $(MAKE) clean
 	cd thermal && $(MAKE) clean
+	cd flash && $(MAKE) clean
 
-install: install-hwmon install-cpufreq install-beeper install-thermal
+install: install-hwmon install-cpufreq install-beeper install-thermal \
+	install-flash
 
 # The sources go into a directory named after the AKMBUILD's module name and
 # version, which is what akms looks for. "-r" rebuilds a version that is
@@ -91,7 +93,21 @@ install-thermal:
 	fi
 	modprobe loongson_ls7a_thermal
 
-uninstall: uninstall-hwmon uninstall-cpufreq uninstall-beeper uninstall-thermal
+install-flash:
+	cd flash && . ./AKMBUILD && \
+	install -d "$(SRC_DIR)/$$modname-$$modver" && \
+	install -m 644 loongson_ls7a_flash.c Makefile AKMBUILD \
+		"$(SRC_DIR)/$$modname-$$modver/" && \
+	akms install -r "$(SRC_DIR)/$$modname-$$modver"
+	install -d $(MODULES_LOAD_DIR)
+	install -m 644 flash/loongson-ls7a-flash.conf $(MODULES_LOAD_DIR)/
+	if [ -d /sys/module/loongson_ls7a_flash ]; then \
+		rmmod loongson_ls7a_flash; \
+	fi
+	modprobe loongson_ls7a_flash
+
+uninstall: uninstall-hwmon uninstall-cpufreq uninstall-beeper \
+	uninstall-thermal uninstall-flash
 
 uninstall-hwmon:
 	if [ -d /sys/module/loongson_cpu_hwmon ]; then \
@@ -132,3 +148,12 @@ uninstall-thermal:
 	akms uninstall "$$modname" && \
 	rm -rf "$(SRC_DIR)/$$modname-$$modver"
 	rm -f $(MODULES_LOAD_DIR)/loongson-ls7a-thermal.conf
+
+uninstall-flash:
+	if [ -d /sys/module/loongson_ls7a_flash ]; then \
+		rmmod loongson_ls7a_flash; \
+	fi
+	cd flash && . ./AKMBUILD && \
+	akms uninstall "$$modname" && \
+	rm -rf "$(SRC_DIR)/$$modname-$$modver"
+	rm -f $(MODULES_LOAD_DIR)/loongson-ls7a-flash.conf
