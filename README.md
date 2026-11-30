@@ -13,6 +13,8 @@ own folder and is built separately:
   "loongson3_cpufreq" fails.
 - **beeper/:** "loongson_ls7a_beeper" plays the PC speaker's bells and tones
   on the board buzzer that LS7A boards wire to a bridge GPIO line.
+- **thermal/:** "loongson_ls7a_thermal" reports the temperature of the
+  LS7A2000 bridge as a thermal zone.
 
 **AI Disclosure:**
 - **Authorship:** AI-generated
@@ -34,6 +36,8 @@ own folder and is built separately:
     <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
   - Loongson CPU unified system architecture specification V4.3, for the
     buzzer GPIO: <https://www.loongson.cn/uploads/images/2026011515231314718.龙芯%20CPU%20统一系统架构规范(适用于%20LA%20架构通用%20PC、服务器系列)V4.3.pdf>
+  - Loongson 7A2000 bridge user manual V1.3, for the temperature sensor:
+    <https://www.loongson.cn/uploads/images/2026072209584421844.龙芯7A2000独显桥片用户手册_V1.3.pdf>
 
 Building and Installing
 -----------------------
@@ -66,17 +70,18 @@ verification failed"). Alpine kernels don't enforce signatures.
 ### Makefile Targets ###
 
 - **all:** Build every module in its folder. This is the default target.
-- **hwmon, cpufreq, beeper:** Build one module.
+- **hwmon, cpufreq, beeper, thermal:** Build one module.
 - **clean:** Remove the build artifacts from every folder.
-- **install:** Run "install-hwmon", "install-cpufreq" and "install-beeper".
-- **install-hwmon, install-cpufreq, install-beeper:** Install one module with
-  akms along with its configuration files, then load it.
-- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq" and
-  "uninstall-beeper".
-- **uninstall-hwmon, uninstall-cpufreq, uninstall-beeper:** Unload one module,
-  then remove it and its configuration files. "uninstall-cpufreq" loads the
-  stock "loongson3_cpufreq" again and leaves the OpenRC "local" service in the
-  default runlevel.
+- **install:** Run "install-hwmon", "install-cpufreq", "install-beeper" and
+  "install-thermal".
+- **install-hwmon, install-cpufreq, install-beeper, install-thermal:** Install
+  one module with akms along with its configuration files, then load it.
+- **uninstall:** Run "uninstall-hwmon", "uninstall-cpufreq", "uninstall-beeper"
+  and "uninstall-thermal".
+- **uninstall-hwmon, uninstall-cpufreq, uninstall-beeper, uninstall-thermal:**
+  Unload one module, then remove it and its configuration files.
+  "uninstall-cpufreq" loads the stock "loongson3_cpufreq" again and leaves the
+  OpenRC "local" service in the default runlevel.
 
 The install locations can be changed with "SRC_DIR" (default "/usr/src"),
 "MODULES_LOAD_DIR" ("/etc/modules-load.d"), "MODPROBE_DIR" ("/etc/modprobe.d")
@@ -275,3 +280,50 @@ The beep program is in Alpine's "beep" package.
     $ apk add beep
     ...
     $ beep -f 600 -l 150 -r 2
+
+Bridge Temperature (thermal/)
+-----------------------------
+
+The LS7A2000 bridge has a temperature sensor of its own, separate from the
+CPU's (chapter 6 of the LS7A2000 user manual). Its registers sit at offset
+0x400 of the bridge's interrupt controller, whose base address the ACPI MADT
+gives in its Bridge I/O PIC entries, but firmware describes no device for it,
+so Linux doesn't read it. Like Intel's PCH sensor and Loongson's own SoC
+sensors, it belongs in the thermal subsystem rather than hwmon:
+"loongson_ls7a_thermal" registers one thermal zone of type "ls7a" per bridge
+the MADT lists. With "CONFIG_THERMAL_HWMON", which Alpine's kernel sets, the
+zone also appears in hwmon and in sensors as "ls7a-virtual-0".
+
+The driver only reads the sensor; it uses the monitoring point and sampling
+rate the firmware set. The status register holds the temperature in whole
+degrees and a 14-bit raw sample, which the driver converts with:
+
+    temperature (°C) = raw * 731 / 16384 - 273
+
+The manual doesn't give the conversion; it was fitted on a 3A6000 board to the
+register's own whole-degree field, which is that value rounded down. The
+field changed from 47 to 48 °C between raw values 7194 and 7195 and from 48 to
+49 °C between 7217 and 7218, where the formula crosses those degrees, and
+rounding the formula down matched the field in all 39,461 samples taken from
+47 to 50 °C. One raw step is about 0.045 °C. The bridge read 47 to 49 °C at
+idle and barely moved under CPU or disk load, which heat it little.
+
+**Files:**
+- **loongson_ls7a_thermal.c:** The driver.
+- **Makefile, AKMBUILD:** Build file and akms recipe.
+- **loongson-ls7a-thermal.conf:** Loads the module at boot when installed in
+  "/etc/modules-load.d". The sensor has no firmware description, so nothing
+  loads the module on demand.
+
+**Installation:**
+
+    $ make install-thermal
+    ...
+    $ sensors 'ls7a-*'
+    ls7a-virtual-0
+    Adapter: Virtual device
+    temp1:        +49.1°C
+    $ grep . /sys/class/thermal/thermal_zone*/type
+    /sys/class/thermal/thermal_zone0/type:ls7a
+    $ cat /sys/class/thermal/thermal_zone0/temp
+    49177

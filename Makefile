@@ -14,19 +14,20 @@ MODULES_LOAD_DIR = /etc/modules-load.d
 MODPROBE_DIR = /etc/modprobe.d
 LOCAL_DIR = /etc/local.d
 
-all: hwmon cpufreq beeper
+all: hwmon cpufreq beeper thermal
 
 .FORCE:
 
-hwmon cpufreq beeper: .FORCE
+hwmon cpufreq beeper thermal: .FORCE
 	cd $@ && $(MAKE)
 
 clean:
 	cd hwmon && $(MAKE) clean
 	cd cpufreq && $(MAKE) clean
 	cd beeper && $(MAKE) clean
+	cd thermal && $(MAKE) clean
 
-install: install-hwmon install-cpufreq install-beeper
+install: install-hwmon install-cpufreq install-beeper install-thermal
 
 # The sources go into a directory named after the AKMBUILD's module name and
 # version, which is what akms looks for. "-r" rebuilds a version that is
@@ -77,7 +78,20 @@ install-beeper:
 	fi
 	modprobe loongson_ls7a_beeper
 
-uninstall: uninstall-hwmon uninstall-cpufreq uninstall-beeper
+install-thermal:
+	cd thermal && . ./AKMBUILD && \
+	install -d "$(SRC_DIR)/$$modname-$$modver" && \
+	install -m 644 loongson_ls7a_thermal.c Makefile AKMBUILD \
+		"$(SRC_DIR)/$$modname-$$modver/" && \
+	akms install -r "$(SRC_DIR)/$$modname-$$modver"
+	install -d $(MODULES_LOAD_DIR)
+	install -m 644 thermal/loongson-ls7a-thermal.conf $(MODULES_LOAD_DIR)/
+	if [ -d /sys/module/loongson_ls7a_thermal ]; then \
+		rmmod loongson_ls7a_thermal; \
+	fi
+	modprobe loongson_ls7a_thermal
+
+uninstall: uninstall-hwmon uninstall-cpufreq uninstall-beeper uninstall-thermal
 
 uninstall-hwmon:
 	if [ -d /sys/module/loongson_cpu_hwmon ]; then \
@@ -109,3 +123,12 @@ uninstall-beeper:
 	akms uninstall "$$modname" && \
 	rm -rf "$(SRC_DIR)/$$modname-$$modver"
 	rm -f $(MODULES_LOAD_DIR)/loongson-ls7a-beeper.conf
+
+uninstall-thermal:
+	if [ -d /sys/module/loongson_ls7a_thermal ]; then \
+		rmmod loongson_ls7a_thermal; \
+	fi
+	cd thermal && . ./AKMBUILD && \
+	akms uninstall "$$modname" && \
+	rm -rf "$(SRC_DIR)/$$modname-$$modver"
+	rm -f $(MODULES_LOAD_DIR)/loongson-ls7a-thermal.conf

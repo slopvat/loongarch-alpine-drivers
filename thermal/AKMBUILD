@@ -1,0 +1,5 @@
+# AI Disclosure: AI-generated (claude-opus-5-5); akms recipe that rebuilds
+# loongson_ls7a_thermal for every installed kernel. See ../README.md.
+modname=loongson-ls7a-thermal
+modver=0.1
+built_modules="loongson_ls7a_thermal.ko"
