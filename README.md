@@ -153,4 +153,58 @@ files into place. To find the levels another firmware honors, set each
 level in turn with the userspace governor and time a fixed loop on that
 CPU.
 
+### Reading and setting the frequency
+
+The driver creates one cpufreq policy per core in
+"/sys/devices/system/cpu/cpufreq": "policy0" covers CPUs 0 and 1,
+"policy2" CPUs 2 and 3, and so on ("related_cpus" in each lists them).
+Frequencies are in kHz. The commands below run as root.
+
+Show each policy's governor and frequency:
+
+```sh
+cd /sys/devices/system/cpu/cpufreq
+grep . policy*/scaling_governor policy*/scaling_cur_freq
+cat policy0/scaling_available_frequencies
+```
+
+The firmware has no command that reports the current level, so
+"scaling_cur_freq" is the frequency the driver last set, not a measurement
+(there is no "cpuinfo_cur_freq"). "stats/time_in_state" counts how long a
+policy has spent at each frequency, in units of 10 ms, and
+"stats/total_trans" counts the changes.
+
+Choose a governor for every policy (`schedutil` and `performance` are built
+into Alpine's kernel; `ondemand`, `conservative`, `powersave` and
+`userspace` are modules that load when selected):
+
+```sh
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	echo schedutil > "$p/scaling_governor"
+done
+```
+
+Cap the range the governor may use with "scaling_max_freq" and
+"scaling_min_freq". A value between table entries is rounded down to one.
+This limits every core to 1875 MHz:
+
+```sh
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	echo 1875000 > "$p/scaling_max_freq"
+done
+```
+
+To pin a core at one frequency, give its policy the `userspace` governor
+and write the frequency to "scaling_setspeed". This sets CPUs 2 and 3 to
+1562.5 MHz:
+
+```sh
+cd /sys/devices/system/cpu/cpufreq/policy2
+echo userspace > scaling_governor
+echo 1562500 > scaling_setspeed
+```
+
+None of these settings survives a reboot. To keep one, add it to
+"/etc/local.d/cpufreq-governor.start".
+
 [akms]: https://github.com/jirutka/akms
