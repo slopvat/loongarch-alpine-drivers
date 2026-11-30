@@ -1,23 +1,24 @@
-# loongarch-drivers
+loongarch-drivers
+=================
 
-Out-of-tree Linux kernel modules for Loongson-3 LoongArch processors
-(3A5000, 3A6000 and relatives), each in its own folder and built as its own
-module:
+This repository provides out-of-tree Linux kernel modules for Loongson-3
+LoongArch processors (3A5000, 3A6000 and relatives). Each module lives in its
+own folder and is built separately:
 
-- **hwmon/:** `loongson_cpu_hwmon`, which exposes the CPU temperature
-  sensor as a hwmon device, so that "/sys/class/hwmon" and `sensors` work
-  on boards whose firmware provides no ACPI thermal zone.
-- **cpufreq/:** `loongson3_cpufreq_smc0`, a CPU frequency scaling driver
-  for firmware with the older SMC interface, on which Linux's own
-  `loongson3_cpufreq` fails.
+- **hwmon/:** "loongson_cpu_hwmon" exposes the CPU temperature sensor as a
+  hwmon device so that "/sys/class/hwmon" and _sensors(1)_ work on boards
+  whose firmware provides no ACPI thermal zone.
+- **cpufreq/:** "loongson3_cpufreq_smc0" is a CPU frequency scaling driver for
+  firmware with the older SMC interface on which Linux's own
+  "loongson3_cpufreq" fails.
 
 **AI Disclosure:**
 - **Authorship:** AI-generated
 - **Models:** claude-opus-5-5 (Anthropic)
 - **Scope:** AI wrote the drivers, build files and this README from
-  investigation notes the user supplied, and built and tested the modules
-  on a 3A6000 machine. The cpufreq driver is Linux's loongson3_cpufreq with
-  Yao Zi's patch merged in and AI-written fixes.
+  investigation notes the user supplied, and built and tested the modules on a
+  3A6000 machine. The cpufreq driver is Linux's loongson3_cpufreq with Yao Zi's
+  patch merged in and AI-written fixes.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
@@ -30,212 +31,192 @@ module:
     request layout:
     <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
 
-## Building and installing
+Building and Installing
+-----------------------
 
-Each folder holds a Makefile for building against installed kernel headers
-and an AKMBUILD recipe for [akms][akms] (Alpine Kernel Module Support),
-which rebuilds the module whenever a new kernel is installed.
+Each folder has a Makefile for building against installed kernel headers and
+an AKMBUILD recipe for [akms][akms] (Alpine Kernel Module Support), which
+rebuilds the module whenever a new kernel is installed.
 
-On Alpine Linux, install the kernel headers and akms (`linux-lts-dev` for
-the `lts` kernel), copy a folder's sources into "/usr/src" under the name
-and version its AKMBUILD gives, and let akms build and install them. The
-sections below give the commands for each module.
+On Alpine Linux, install the kernel headers and akms ("linux-lts-dev" for the
+"lts" kernel), copy a folder's sources into "/usr/src" under the name and
+version its AKMBUILD gives, then let akms build and install them. The sections
+below give the commands for each module, which are run as root from the
+module's folder.
 
-```sh
-apk add akms linux-lts-dev
-```
+    $ apk add akms linux-lts-dev
 
-On other distributions, build in the module's folder against the running
-kernel's headers and load the result (set `KERNEL_DIR` to build against
-another kernel tree):
+On other distributions, build the module in its folder against the running
+kernel's headers and load the result. Set "KERNEL_DIR" to build against
+another kernel tree.
 
-```sh
-cd hwmon
-make
-insmod loongson_cpu_hwmon.ko
-```
+    $ cd hwmon
+    $ make
+    $ insmod loongson_cpu_hwmon.ko
 
 The modules are unsigned, so loading one taints the kernel ("module
-verification failed"); Alpine kernels don't enforce signatures.
+verification failed"). Alpine kernels don't enforce signatures.
 
-## CPU temperature (hwmon/)
+  [akms]: https://github.com/jirutka/akms
 
-The driver reads `LOONGARCH_IOCSR_CPUTEMP` (IOCSR offset 0x428) on a CPU of
+CPU Temperature (hwmon/)
+------------------------
+
+The driver reads "LOONGARCH_IOCSR_CPUTEMP" (IOCSR offset 0x428) on a CPU of
 each package, takes the low 8 bits as a signed byte of degrees Celsius and
-reports it as `tempN_input` with a `Package N` label. The hwmon device is
-named `cpu_hwmon`, the name used by the unmerged upstream patch it is based
-on ("LoongArch: Add CPU HWMon platform driver", Huacai Chen, 2022, later
-carried in openEuler's OLK-6.6 kernel). Unlike that patch, it never powers
-the machine off: it only reports.
+reports it as "tempN_input" with a "Package N" label. The hwmon device is named
+"cpu_hwmon", the name used by the unmerged upstream patch it is based on
+("LoongArch: Add CPU HWMon platform driver" by Huacai Chen, 2022, later
+carried in openEuler's OLK-6.6 kernel). Unlike that patch, it never powers the
+machine off; it only reports.
 
 Mainline Linux has no driver for this sensor. The upstream patch was turned
-down because the ACPI thermal zone was meant to cover it, but some boards
-(e.g. the Loongson 3A6000 CoreBoard XC LS3A6M) ship firmware without one.
+down because the ACPI thermal zone was meant to cover it, but some boards (e.g.
+the Loongson 3A6000 CoreBoard XC LS3A6M) ship firmware without one.
 
-Files:
+**Files:**
+- **loongson_cpu_hwmon.c:** The driver.
+- **Makefile, AKMBUILD:** Build file and akms recipe.
+- **loongson-cpu-hwmon.conf:** Loads the module at boot when installed in
+  "/etc/modules-load.d". Nothing references the device the module creates, so
+  it is never loaded on demand.
 
-- hwmon/loongson_cpu_hwmon.c: the driver.
-- hwmon/Makefile, hwmon/AKMBUILD: build and akms recipe.
-- hwmon/loongson-cpu-hwmon.conf: for "/etc/modules-load.d": loads the
-  module at boot. Nothing references the device the module creates, so it
-  is never loaded on demand.
+**Installation:**
 
-Install on Alpine Linux, from the hwmon folder:
+    $ install -d /usr/src/loongson-cpu-hwmon-0.1
+    $ install -m 644 loongson_cpu_hwmon.c Makefile AKMBUILD \
+        /usr/src/loongson-cpu-hwmon-0.1/
+    $ akms install loongson-cpu-hwmon-0.1
+    $ install -m 644 loongson-cpu-hwmon.conf /etc/modules-load.d/
+    $ modprobe loongson_cpu_hwmon
+    $ sensors
+    cpu_hwmon-isa-0000
+    Adapter: ISA adapter
+    Package 0:    +37.0°C
 
-```sh
-install -d /usr/src/loongson-cpu-hwmon-0.1
-install -m 644 loongson_cpu_hwmon.c Makefile AKMBUILD \
-    /usr/src/loongson-cpu-hwmon-0.1/
-akms install loongson-cpu-hwmon-0.1
-install -m 644 loongson-cpu-hwmon.conf /etc/modules-load.d/
-modprobe loongson_cpu_hwmon
-```
-
-Check it:
-
-```sh
-sensors
-```
-
-```
-cpu_hwmon-isa-0000
-Adapter: ISA adapter
-Package 0:    +37.0°C
-```
-
-On a 3A6000 (one package) under Alpine's 6.18 kernel it read 36 to 39 °C at
-idle and rose to 54 °C after 40 seconds of load on all 8 CPUs, falling back
-once the load stopped. The decoding has not been compared against a
+On a 3A6000 (one package) under Alpine's 6.18 kernel, the sensor read 36 to
+39 °C at idle and rose to 54 °C after 40 seconds of load on all 8 CPUs, falling
+back once the load stopped. The decoding has not been compared against a
 temperature shown by the firmware setup screen.
 
-## CPU frequency scaling (cpufreq/)
+CPU Frequency Scaling (cpufreq/)
+--------------------------------
 
-Linux's `loongson3_cpufreq` fails on firmware whose SMC (the mailbox at
-IOCSR 0x51c that the firmware answers) implements the older interface:
-`CMD_GET_VERSION` returns 0, the probe takes that as "no SMC" and logs
-"probe with driver loongson3_cpufreq failed with error -1". This firmware
-has no commands to read the frequency table or the current level. It
-only takes a level to set (0x21) and reports the range of levels (0x22).
+Linux's "loongson3_cpufreq" fails on firmware whose SMC (the mailbox at IOCSR
+0x51c that the firmware answers) implements the older interface:
+"CMD_GET_VERSION" returns 0, the probe takes that as "no SMC" and logs "probe
+with driver loongson3_cpufreq failed with error -1". This firmware has no
+commands to read the frequency table or the current level. It only takes a
+level to set (0x21) and reports the range of levels (0x22).
 
-"cpufreq/loongson3_cpufreq_smc0.c" is Linux 6.18.65's driver with Yao Zi's
-unmerged "cpufreq: loongson3: Support older SMC firmware" (v1, June 2025)
-merged in, plus fixes:
+"loongson3_cpufreq_smc0.c" is Linux 6.18.65's driver with Yao Zi's unmerged
+"cpufreq: loongson3: Support older SMC firmware" (v1, June 2025) merged in,
+plus fixes:
 
-- **Request layout:** The firmware reads the CPU ID from bits 0-3 and the
-  level from bits 4-7, as Loongson's old ACPI cpufreq driver writes them.
-  The patch was written when the message's `id` field was 4 bits wide.
-  Since 6.18 widened it to 8 bits, the patch's level lands in bits 8-11,
-  where the firmware ignores it: every request is acknowledged and nothing
-  changes.
+- **Request layout:** The firmware reads the CPU ID from bits 0-3 and the level
+  from bits 4-7, as Loongson's old ACPI cpufreq driver writes them. The patch
+  was written when the message's "id" field was 4 bits wide. Since 6.18 widened
+  it to 8 bits, the patch's level lands in bits 8-11 where the firmware ignores
+  it; every request is acknowledged, and nothing changes.
 - **CPU ID:** The ID is the physical CPU (thread) number from
-  `cpu_logical_map()`; both threads of a core change together.
-- **Level list:** The `smc0_levels` parameter limits the table to the
-  levels the firmware runs at the speed the driver assumes (the clock times
-  1/8 per step below the fastest level).
-- **Module name:** The module is named `loongson3_cpufreq_smc0` so that it
-  can be built out of tree. The stock `loongson3_cpufreq` binds the same
-  device and must be blacklisted.
+  "cpu_logical_map". Both threads of a core change together.
+- **Level list:** The "smc0_levels" parameter limits the table to the levels
+  the firmware runs at the speed the driver assumes (the clock times 1/8 per
+  step below the fastest level).
+- **Module name:** The module is named "loongson3_cpufreq_smc0" so that it can
+  be built out of tree. The stock "loongson3_cpufreq" binds the same device and
+  must be blacklisted.
 
-Measured on a 3A6000 (firmware 1203, levels 3 to 10 reported) with a
-dependent-add loop, as a fraction of full speed:
+These are the speeds measured on a 3A6000 (firmware 1203, levels 3 to 10
+reported) with a dependent-add loop as a fraction of full speed:
 
-| Level    | 3   | 4   | 5   | 6   | 7   | 8   | 9   | 10  |
-|----------|-----|-----|-----|-----|-----|-----|-----|-----|
-| Expected | 8/8 | 7/8 | 6/8 | 5/8 | 4/8 | 3/8 | 2/8 | 1/8 |
-| Measured | 8/8 | 7/8 | 6/8 | 5/8 | 8/8 | 7/8 | 1/8 | 1/8 |
+    Level       3     4     5     6     7     8     9     10
+    --------    ---   ---   ---   ---   ---   ---   ---   ---
+    Expected    8/8   7/8   6/8   5/8   4/8   3/8   2/8   1/8
+    Measured    8/8   7/8   6/8   5/8   8/8   7/8   1/8   1/8
 
-With `smc0_levels=3,4,5,6,10` the table is 2500, 2187.5, 1875, 1562.5 and
-312.5 MHz, and every entry measured at its stated speed on all 8 CPUs.
-Under schedutil, 8 processes hashing a 64 MiB file in bursts for 4 minutes
-(2,202 hashes while the cores moved between levels) produced no wrong
-checksum and no kernel messages.
+With `smc0_levels=3,4,5,6,10`, the table is 2500, 2187.5, 1875, 1562.5 and
+312.5 MHz, and every entry measured at its stated speed on all 8 CPUs. Under
+schedutil, 8 processes hashing a 64 MiB file in bursts for 4 minutes (2,202
+hashes while the cores moved between levels) produced no wrong checksum and no
+kernel messages. To find the levels another firmware honors, set each level in
+turn with the userspace governor, and time a fixed loop on that CPU.
 
-Files:
+**Files:**
+- **loongson3_cpufreq_smc0.c:** The driver.
+- **Makefile, AKMBUILD:** Build file and akms recipe.
+- **loongson3-cpufreq-smc0.conf:** Blacklists the stock driver and sets the
+  level list measured above when installed in "/etc/modprobe.d".
+- **cpufreq-governor.start:** Switches every policy to schedutil at boot when
+  installed in "/etc/local.d" with the OpenRC "local" service in the default
+  runlevel. Alpine's kernel defaults to the performance governor, which never
+  lowers the clock.
 
-- cpufreq/loongson3_cpufreq_smc0.c: the driver.
-- cpufreq/Makefile, cpufreq/AKMBUILD: build and akms recipe.
-- cpufreq/loongson3-cpufreq-smc0.conf: for "/etc/modprobe.d": blacklists
-  the stock driver and sets the level list measured above.
-- cpufreq/cpufreq-governor.start: for "/etc/local.d" (the OpenRC `local`
-  service): switches every policy to schedutil at boot. Alpine's kernel
-  defaults to the performance governor, which never lowers the clock.
+**Installation:**
 
-Install on Alpine Linux, from the cpufreq folder. The governor script
-needs the OpenRC `local` service in the default runlevel:
+    $ install -d /usr/src/loongson3-cpufreq-smc0-0.1
+    $ install -m 644 loongson3_cpufreq_smc0.c Makefile AKMBUILD \
+        /usr/src/loongson3-cpufreq-smc0-0.1/
+    $ akms install loongson3-cpufreq-smc0-0.1
+    $ install -m 644 loongson3-cpufreq-smc0.conf /etc/modprobe.d/
+    $ install -m 755 cpufreq-governor.start /etc/local.d/
+    $ rc-update add local default
 
-```sh
-install -d /usr/src/loongson3-cpufreq-smc0-0.1
-install -m 644 loongson3_cpufreq_smc0.c Makefile AKMBUILD \
-    /usr/src/loongson3-cpufreq-smc0-0.1/
-akms install loongson3-cpufreq-smc0-0.1
-install -m 644 loongson3-cpufreq-smc0.conf /etc/modprobe.d/
-install -m 755 cpufreq-governor.start /etc/local.d/
-rc-update add local default
-```
+Then reboot, or unload the stock driver and load this one:
 
-Reboot, or unload the stock driver and load this one:
+    $ rmmod loongson3_cpufreq
+    $ modprobe loongson3_cpufreq_smc0
+    $ /etc/local.d/cpufreq-governor.start
 
-```sh
-rmmod loongson3_cpufreq
-modprobe loongson3_cpufreq_smc0
-/etc/local.d/cpufreq-governor.start
-```
-
-To find the levels another firmware honors, set each level in turn with
-the userspace governor and time a fixed loop on that CPU.
-
-### Reading and setting the frequency
+### Reading and Setting the Frequency ###
 
 The driver creates one cpufreq policy per core in
-"/sys/devices/system/cpu/cpufreq": "policy0" covers CPUs 0 and 1,
-"policy2" CPUs 2 and 3, and so on ("related_cpus" in each lists them).
-Frequencies are in kHz. The commands below run as root.
-
-Show each policy's governor and frequency:
-
-```sh
-cd /sys/devices/system/cpu/cpufreq
-grep . policy*/scaling_governor policy*/scaling_cur_freq
-cat policy0/scaling_available_frequencies
-```
+"/sys/devices/system/cpu/cpufreq": "policy0" covers CPUs 0 and 1, "policy2"
+CPUs 2 and 3, and so on ("related_cpus" in each lists them). Frequencies are in
+kHz, and the commands below are run as root.
 
 The firmware has no command that reports the current level, so
-"scaling_cur_freq" is the frequency the driver last set, not a measurement
-(there is no "cpuinfo_cur_freq"). "stats/time_in_state" counts how long a
-policy has spent at each frequency, in units of 10 ms, and
-"stats/total_trans" counts the changes.
+"scaling_cur_freq" is the frequency the driver last set, not a measurement, and
+there is no "cpuinfo_cur_freq".
 
-Choose a governor for every policy (`schedutil` and `performance` are built
-into Alpine's kernel; `ondemand`, `conservative`, `powersave` and
-`userspace` are modules that load when selected):
+    $ cd /sys/devices/system/cpu/cpufreq
+    $ grep . policy*/scaling_governor policy*/scaling_cur_freq
+    policy0/scaling_governor:schedutil
+    policy2/scaling_governor:schedutil
+    policy4/scaling_governor:schedutil
+    policy6/scaling_governor:schedutil
+    policy0/scaling_cur_freq:312500
+    policy2/scaling_cur_freq:312500
+    policy4/scaling_cur_freq:312500
+    policy6/scaling_cur_freq:312500
+    $ cat policy0/scaling_available_frequencies
+    2500000 2187500 1875000 1562500 312500
 
-```sh
-for p in /sys/devices/system/cpu/cpufreq/policy*; do
-	echo schedutil > "$p/scaling_governor"
-done
-```
+A governor is chosen per policy. Schedutil and performance are built into
+Alpine's kernel; ondemand, conservative, powersave and userspace are modules
+that load when selected.
 
-Cap the range the governor may use with "scaling_max_freq" and
-"scaling_min_freq". A value between table entries is rounded down to one.
-This limits every core to 1875 MHz:
+    $ for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    >     echo schedutil > "$p/scaling_governor"
+    > done
 
-```sh
-for p in /sys/devices/system/cpu/cpufreq/policy*; do
-	echo 1875000 > "$p/scaling_max_freq"
-done
-```
+The range a governor may use is capped with "scaling_max_freq" and
+"scaling_min_freq". A value between table entries is rounded down to one. This
+limits every core to 1875 MHz:
 
-To pin a core at one frequency, give its policy the `userspace` governor
-and write the frequency to "scaling_setspeed". This sets CPUs 2 and 3 to
-1562.5 MHz:
+    $ for p in /sys/devices/system/cpu/cpufreq/policy*; do
+    >     echo 1875000 > "$p/scaling_max_freq"
+    > done
 
-```sh
-cd /sys/devices/system/cpu/cpufreq/policy2
-echo userspace > scaling_governor
-echo 1562500 > scaling_setspeed
-```
+To pin a core at one frequency, give its policy the userspace governor, and
+write the frequency to "scaling_setspeed". This sets CPUs 2 and 3 to 1562.5
+MHz:
 
-None of these settings survives a reboot. To keep one, add it to
+    $ cd /sys/devices/system/cpu/cpufreq/policy2
+    $ echo userspace > scaling_governor
+    $ echo 1562500 > scaling_setspeed
+    $ cat scaling_cur_freq
+    1562500
+
+None of these settings survive a reboot. To keep one, add it to
 "/etc/local.d/cpufreq-governor.start".
-
-[akms]: https://github.com/jirutka/akms
