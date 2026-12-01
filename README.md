@@ -22,12 +22,14 @@ own folder and is built separately:
 
 **AI Disclosure:**
 - **Authorship:** AI-generated
-- **Models:** claude-opus-5-5 (Anthropic)
+- **Models:** claude-opus-5-5 (Anthropic), qwen3.8-flash-next
 - **Scope:** AI wrote the drivers, build files and this README from
   investigation notes the user supplied, and built and tested the modules on a
   3A6000 machine. The cpufreq driver is Linux's loongson3_cpufreq with Yao Zi's
   patch merged in and AI-written fixes. The fan driver was written from
-  register measurements on the same machine.
+  register measurements on the same machine. The sensor registers described
+  under "CPU Temperature" and "Fans" came from the manuals listed below, read
+  against measurements taken on that machine.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
@@ -41,8 +43,21 @@ own folder and is built separately:
     <https://github.com/openeuler-mirror/kernel/blob/OLK-5.10/drivers/cpufreq/loongson3-acpi-cpufreq.c>
   - Loongson CPU unified system architecture specification V4.3, for the
     buzzer GPIO and board-data flash: <https://www.loongson.cn/uploads/images/2026011515231314718.龙芯%20CPU%20统一系统架构规范(适用于%20LA%20架构通用%20PC、服务器系列)V4.3.pdf>
-  - Loongson 7A2000 bridge user manual V1.3, for the temperature sensor:
+  - Loongson 7A2000 bridge user manual V1.3, for the temperature sensor
+    in chapter 6:
     <https://www.loongson.cn/uploads/images/2026072209584421844.龙芯7A2000独显桥片用户手册_V1.3.pdf>
+  - Loongson 3A6000 user book V1.2, whose register manual covers
+    temperature sampling at 0x198, the sensor select at 0x420, the thermal
+    interrupts and the automatic downclocking:
+    <https://www.loongson.cn/uploads/images/2024072510054986439.Loongson3A6000%20user%20book_V1.2.pdf>
+  - Loongson 3A6000 data book V1.5, for TDP 60 W and Tj 85 °C:
+    <https://www.loongson.cn/uploads/images/2025093014105554649.Loongson3A6000%20data%20book_V1.5.pdf>
+  - Loongson 7A2000 bridge data manual V1.3, for the PWM block's features
+    and pin muxing:
+    <https://www.loongson.cn/uploads/images/2026072209592268606.龙芯7A2000独显桥片数据手册_V1.3.pdf>
+  - XC LS3A6M board spec, for the two 4-pin fan headers with FAN_CTL1 and
+    FAN_TAC1 on each:
+    <https://ideafix.su/stuff/loongson/xc-ls3a6m-a/xc-ls3a6m-a-sales-kit1.pdf>
 
 Building and Installing
 -----------------------
@@ -99,13 +114,22 @@ and "LOCAL_DIR" ("/etc/local.d").
 CPU Temperature (hwmon/)
 ------------------------
 
-The driver reads "LOONGARCH_IOCSR_CPUTEMP" (IOCSR offset 0x428) on a CPU of
-each package, takes the low 8 bits as a signed byte of degrees Celsius and
-reports it as "tempN_input" with a "Package N" label. The hwmon device is named
-"cpu_hwmon", the name used by the unmerged upstream patch it is based on
-("LoongArch: Add CPU HWMon platform driver" by Huacai Chen, 2022, later
-carried in openEuler's OLK-6.6 kernel). Unlike that patch, it never powers the
-machine off; it only reports.
+The driver reads the temperature sampling register (IOCSR offset 0x198) on a
+CPU of each package and reports it as "tempN_input" with a "Package N" label.
+That register holds a raw sample from each of the CPU's two on-die sensors,
+sampled 10 to 20 times a second, and the conversion the manual gives for it
+("degrees Celsius = raw * 820 / 0x4000 - 311") resolves 0.05 °C. The
+whole-degree register at IOCSR 0x428, which the unmerged upstream patch reads,
+holds the sample named by the "thsensor_sel" field of IOCSR 0x420 with its
+fraction dropped: across 4,248 samples on a 3A6000 it equalled the floor of
+that conversion every single time, so it reads about half a degree low and
+nothing smaller than a full degree shows up in it. The driver follows
+"thsensor_sel" so that it reports the same sensor the chip's own high
+temperature logic watches, and returns "-ERANGE" when the sample's overflow
+bit is set. The hwmon device is named "cpu_hwmon", the name used by the
+unmerged upstream patch it is based on ("LoongArch: Add CPU HWMon platform
+driver" by Huacai Chen, 2022, later carried in openEuler's OLK-6.6 kernel).
+Unlike that patch, it never powers the machine off; it only reports.
 
 Mainline Linux has no driver for this sensor. The upstream patch was turned
 down because the ACPI thermal zone was meant to cover it, but some boards (e.g.
@@ -127,10 +151,20 @@ the Loongson 3A6000 CoreBoard XC LS3A6M) ship firmware without one.
     Adapter: ISA adapter
     Package 0:    +37.0°C
 
-On a 3A6000 (one package) under Alpine's 6.18 kernel, the sensor read 36 to
-39 °C at idle and rose to 54 °C after 40 seconds of load on all 8 CPUs, falling
-back once the load stopped. The decoding has not been compared against a
-temperature shown by the firmware setup screen.
+On a 3A6000 (one package) under Alpine's 6.18 kernel the CPU sat between 32.7
+and 36.3 °C at idle, where its cores rest at 312 MHz, and reached 49 °C after
+ten minutes of load on all 8 CPUs at 2.5 GHz with the fan at full duty and
+64 °C with the same load at the fan's minimum. Both on-die sensors agree to
+within 0.4 °C and all 8 CPUs return the identical sample, so there is one
+reading per package and none per core. Nothing here has been compared against
+a temperature shown by the firmware setup screen.
+
+An idling CPU gives the cooler so little heat that the fan moves its
+temperature by only about 2.9 °C: after five minutes at each duty cycle the
+package held 36.0 °C at 1,125 RPM and 33.1 °C at 4,725 RPM. Through IOCSR
+0x428 that difference is one or two counts of a register that also jumps by one
+degree at random, which is how a fan set to full speed comes to look like it
+is doing nothing.
 
 CPU Frequency Scaling (cpufreq/)
 --------------------------------
@@ -257,10 +291,9 @@ to 3). On the Loongson 3A6000 CoreBoard XC LS3A6M, the firmware sets channels 0
 and 3 up as 25 kHz outputs and channels 1 and 2 to measure an input period,
 which is how the board's two fan headers are wired: one channel drives a fan's
 PWM pin and another measures its tachometer signal. Linux's "pwm-loongson"
-binds the channels as generic PWM outputs, which can't read a fan's speed, and
-nothing adjusts the firmware's fixed duty cycle. "loongson_ls7a_fan" binds the
-four channels in its place and presents them as one hwmon device named
-"ls7a_fan":
+binds the channels as generic PWM outputs, which can't read a fan's speed and
+never changes a duty cycle. "loongson_ls7a_fan" binds the four channels in its
+place and presents them as one hwmon device named "ls7a_fan":
 
 - **fanN_input:** The fan's speed in RPM, from the measured tachometer period.
 - **fanN_pulses:** Tachometer pulses per revolution (1 to 4) used for
@@ -284,10 +317,23 @@ pulses per revolution, which a tachometer confirmed:
     RPM          4781   4539   3740   2524   1240   1134   1103
 
 The fan never stops: below about 20%, it stays at its minimum speed. The
-firmware's setting, 36%, ran it at about 1,600 RPM. The firmware doesn't change
-the duty cycle while the system runs, so a value set by the driver stays set.
-The pairing of channels 2 and 3 with the second header and what the measured
-period reads after a fan stops have not been verified.
+firmware's setting, 36%, ran it at about 1,600 RPM. The pairing of channels 2
+and 3 with the second header and what the measured period reads after a fan
+stops have not been verified.
+
+**Firmware shares the control register.** Above roughly 40 °C something walks
+the first channel's duty by about 5 counts for every degree of the CPU's
+temperature — up while the CPU warms and down while it cools — and stops once
+the reading settles. It is not Linux: nothing shows up in "ps" or
+"/proc/kallsyms" while the duty moves, the DSDT has no thermal or fan method,
+and the registers still move after every driver that could write them is
+unloaded. Neither the 3A6000 nor the LS7A2000 manual describes a bridge
+feature that would do this, so firmware is writing the channel behind the
+driver's back. A duty cycle set in "pwm1" holds while the CPU is cool or while
+the written value is at least what firmware wants, but a low value under load
+climbs by itself: starting from 0 at 2.5 GHz on all 8 CPUs it reached 153 as
+the temperature went from 42 to 52 °C, and fell back on its own afterwards.
+To keep a duty cycle under load, write it again on a timer.
 
 **Files:**
 - **loongson_ls7a_fan.c:** The driver.
