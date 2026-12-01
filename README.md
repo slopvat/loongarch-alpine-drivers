@@ -327,14 +327,54 @@ temperature — up while the CPU warms and down while it cools — and stops onc
 the reading settles. It is not Linux: nothing shows up in "ps" or
 "/proc/kallsyms" while the duty moves, the DSDT has no thermal or fan method,
 and with all four channels unbound from "loongson_ls7a_fan" the registers are
-still rewritten through a load run, with only a reader mapped. Neither the
-3A6000 nor the LS7A2000 manual describes a bridge feature that would do this,
-so firmware is writing the channel behind the driver's back. A duty cycle set
-in "pwm1" holds while the CPU is cool or while the written value is at least
-what firmware wants, but a low value under load climbs by itself: starting
-from 0 at 2.5 GHz on all 8 CPUs it reached 153 as the temperature went from 42
-to 52 °C, and fell back on its own afterwards.
-To keep a duty cycle under load, write it again on a timer.
+still rewritten through a load run, with only a reader mapped. It acts in well
+under half a second, and while working it re-initializes the bridge's own
+temperature sensor: a single write to that sensor's config register at 0x400
+was back to its old value within 500 ms. Neither the 3A6000 nor the LS7A2000
+manual describes a bridge feature that would do this, the firmware's setup
+variables contain no fan option, and 461 MiB of reserved memory holds no duty
+table and no fan or thermal string, so this is undocumented firmware working
+behind the driver.
+
+Its temperature does not come from the bridge's sensor block. Holding that
+block in voltage mode (config bits 3:2 to 10, which sets the mode flag at
+status bit 48 and puts 1.233 V where the temperature field was) for 150
+seconds left the staircase running step for step: the duty went 0, 117, 128,
+133, 138, 143, 148 as the CPU crossed 47 to 52 °C. The block's powerdown bit
+is not a switch either: it is set in the normal working state, and that
+block's interrupt outputs are disabled with only a 63 °C threshold left in the
+control register.
+
+**Turning it off means taking the pin away.** The pad multiplexer is the
+chip-config register at 0x10010440 (Linux's own LS7A map puts that block at
+"LS7A_PCH_REG_BASE + 0x10000"), and its bit 0 "pwm0_sel" chooses the CPU
+fan's control pin: 1 for the PWM unit, 0 for GPIO04, matching the datasheet's
+pin table that pairs PWM0 with GPIO04 and says each pin is switched on its
+own. It read 0xffffefff, bits 0 to 3 set, all four PWM pins on the PWM unit,
+and the GPIO block at 0x100e0000 had output-enable bits 4 to 7 set, which is
+how pins that are not acting as GPIO look. Clearing bit 0 moves the pin, and
+firmware's writes then miss it:
+
+    GPIO04 driven   fan1_input
+    -------------   ----------
+    high            4,730 RPM, with "pwm1" still 143 and still being written
+    low             1,109 RPM, the fan's minimum
+    mux restored    1,108 RPM at duty 0, 4,853 RPM at 255, as before
+
+Drive the pin before switching the multiplexer so it never floats, and put
+bit 0 back to hand the channel over. This is the only way found that stops the
+firmware's control without racing it: it went on writing the duty register and
+the sensor config through the whole test and never touched the multiplexer.
+The cost is variable speed, because a GPIO level is either full or minimum.
+"/dev/mem" does not reach the chip-config block, where reads return no data, so
+this needs a kernel component.
+
+Holding a duty cycle in the register instead is a race, and a winnable one: a
+kernel thread writing every 2 ms kept its own value in 144 of 147 samples, so
+a timer that re-asserts "pwm1" wins most of the time. A userspace timer is far
+slower than that. The controller only moves the register around the CPU's
+whole-degree steps, though: at a steady 36 °C it left 0, 82 and 255 where they
+were for minutes, so a written value survives while the CPU is cool.
 
 **Files:**
 - **loongson_ls7a_fan.c:** The driver.
