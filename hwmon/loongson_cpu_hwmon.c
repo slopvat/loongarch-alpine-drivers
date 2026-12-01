@@ -4,16 +4,25 @@
  *
  * AI Disclosure:
  * - Authorship: AI-generated
- * - Models: claude-opus-5-5 (Anthropic)
+ * - Models: claude-opus-5-5 (Anthropic), qwen3.8-flash-next
  * - Scope: Out-of-tree rewrite of the unmerged "LoongArch: Add CPU HWMon
- *   platform driver" patch, without its automatic poweroff.
- * - References: https://lwn.net/Articles/905092/ and the openEuler OLK-6.6
- *   version listed in README.md.
+ *   platform driver" patch, without its automatic poweroff, and with its
+ *   whole-degree register read replaced by the raw sample register after
+ *   measurements showed the whole-degree value resolves only 1 °C and drops
+ *   the fraction.
+ * - References:
+ *   - https://lwn.net/Articles/905092/ and the openEuler OLK-6.6 version
+ *     listed in README.md.
+ *   - Loongson 3A6000 user book V1.2, whose register manual covers
+ *     sections 4.8, 4.13 and 12:
+ *     <https://www.loongson.cn/uploads/images/2024072510054986439.Loongson3A6000%20user%20book_V1.2.pdf>
  */
 
+#include <linux/bits.h>
 #include <linux/cpu.h>
 #include <linux/err.h>
 #include <linux/hwmon.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/smp.h>
@@ -23,9 +32,31 @@
 
 #define DRV_NAME "cpu_hwmon"
 
+/*
+ * Temperature sampling register: two raw samples, one per on-die sensor,
+ * refreshed 10 to 20 times a second. The whole-degree register at
+ * LOONGARCH_IOCSR_CPUTEMP holds the sample named by IOCSR_MISC_FUNC's
+ * thsensor_sel field with its fraction dropped, so it reads about half a
+ * degree low and cannot show a change smaller than 1 °C, which on this board
+ * is also the size of the fan's effect on an idling CPU.
+ */
+#define IOCSR_THSENS_SAMPLE	0x198
+#define THSENS0_OVERFLOW	BIT_ULL(24)
+#define THSENS1_OVERFLOW	BIT_ULL(25)
+#define THSENS0_OUT_SHIFT	32
+#define THSENS1_OUT_SHIFT	48
+#define THSENS_OUT_MASK		0xffff
+#define THSENS_SEL_SHIFT	56	/* IOCSR_MISC_FUNC[57:56] */
+#define THSENS_SEL_MASK		0x3
+
 static struct platform_device *pdev;
 static struct device *hwmon;
 static int nr_packages;
+
+struct thsens {
+	u64 sample;
+	u64 misc;
+};
 
 /*
  * The IOCSR is per node, so the read must run on a CPU of the package being
@@ -34,7 +65,10 @@ static int nr_packages;
  */
 static void read_temp_on_cpu(void *data)
 {
-	*(u32 *)data = iocsr_read32(LOONGARCH_IOCSR_CPUTEMP);
+	struct thsens *t = data;
+
+	t->sample = iocsr_read64(IOCSR_THSENS_SAMPLE);
+	t->misc = iocsr_read64(LOONGARCH_IOCSR_MISC_FUNC);
 }
 
 static int package_cpu(int package)
@@ -47,22 +81,41 @@ static int package_cpu(int package)
 	return -ENODEV;
 }
 
+/* The sensor's own conversion: degrees C = raw * 820 / 0x4000 - 311. */
+static int thsens_millidegrees(const struct thsens *t, long *val)
+{
+	u64 raw, overflow;
+
+	if ((t->misc >> THSENS_SEL_SHIFT) & THSENS_SEL_MASK) {
+		raw = t->sample >> THSENS1_OUT_SHIFT;
+		overflow = THSENS1_OVERFLOW;
+	} else {
+		raw = t->sample >> THSENS0_OUT_SHIFT;
+		overflow = THSENS0_OVERFLOW;
+	}
+	if (t->sample & overflow)
+		return -ERANGE;
+
+	*val = (long)div_u64((raw & THSENS_OUT_MASK) * 820000ULL, 16384) -
+		311000L;
+	return 0;
+}
+
 static int cpu_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 			  u32 attr, int channel, long *val)
 {
-	u32 reg;
+	struct thsens t;
 	int cpu, ret;
 
 	cpus_read_lock();
 	cpu = package_cpu(channel);
 	ret = cpu < 0 ? cpu :
-		smp_call_function_single(cpu, read_temp_on_cpu, &reg, 1);
+		smp_call_function_single(cpu, read_temp_on_cpu, &t, 1);
 	cpus_read_unlock();
 	if (ret)
 		return ret;
 
-	*val = (s8)(reg & 0xff) * 1000L;
-	return 0;
+	return thsens_millidegrees(&t, val);
 }
 
 static int cpu_hwmon_read_string(struct device *dev,
