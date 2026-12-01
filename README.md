@@ -29,7 +29,9 @@ own folder and is built separately:
   patch merged in and AI-written fixes. The fan driver was written from
   register measurements on the same machine. The sensor registers described
   under "CPU Temperature" and "Fans" came from the manuals listed below, read
-  against measurements taken on that machine.
+  against measurements taken on that machine. The firmware's fan control, the
+  pad-mux handoff and the software-PWM figures under "Fans" are measurements AI
+  took on that machine with temporary modules.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
@@ -365,9 +367,25 @@ Drive the pin before switching the multiplexer so it never floats, and put
 bit 0 back to hand the channel over. This is the only way found that stops the
 firmware's control without racing it: it went on writing the duty register and
 the sensor config through the whole test and never touched the multiplexer.
-The cost is variable speed, because a GPIO level is either full or minimum.
 "/dev/mem" does not reach the chip-config block, where reads return no data, so
 this needs a kernel component.
+
+Speed control survives the handoff, because the pin can be pulsed. An hrtimer
+toggling bit 4 asked for 15, 30 and 75 % of the period at 5 kHz and delivered
+15.1, 30.1 and 75.2 %, measured from the edges themselves. The carrier hardly
+matters, since the fan's own driver integrates the current: duties of 45, 60
+and 75 % gave 2,248, 3,207 and 3,987 RPM at 5 kHz and 2,210, 3,125 and 3,990
+RPM at 200 Hz, against the PWM unit's 1,891 RPM at 40 %, 3,129 at 60 % and
+4,068 at 80 %. The limit is the bridge, not the fan: writing that GPIO costs
+microseconds, so a phase shorter than about 14 µs stretches and the duty that
+arrives is not the one asked for. At the unit's 25 kHz a requested 15 % came
+out as 35 % and 75 % as 65 %, while at 10 kHz and below the error stays under a
+tenth of a point, so a software PWM worth using sits near 5 kHz rather than 25
+kHz. Two timer callbacks per period costs nothing measurable, and the
+tachometer is a separate channel in the PWM block, so "fan1_input" keeps
+reporting throughout. Below roughly 35 % duty the fan sits at its minimum
+whatever drives it. All of this was measured with a throwaway module; the
+driver does not implement it.
 
 Holding a duty cycle in the register instead is a race, and a winnable one: a
 kernel thread writing every 2 ms kept its own value in 144 of 147 samples, so
