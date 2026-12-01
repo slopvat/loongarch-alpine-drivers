@@ -4,22 +4,35 @@
  * Loongson LS7A bridge's PWM controller: one channel drives each fan and
  * another measures its tachometer signal.
  *
+ * Manual control runs the pin from a GPIO line rather than from the PWM
+ * unit, because firmware also writes the unit's registers above roughly 40 °C
+ * and would keep taking the fan back. "pwmN_enable" is the switch. Writing 1
+ * moves the pad to GPIO and pulses the line. Writing 0 hands the pin back so
+ * the board's own temperature control works again.
+ *
  * AI Disclosure:
  * - Authorship: AI-generated
- * - Models: claude-opus-5-5 (Anthropic)
+ * - Models: claude-opus-5-5 (Anthropic), qwen3.8-flash-next
  * - Scope: Written from register measurements on a Loongson 3A6000 board
  *   (XC-LS3A6M, firmware 1203) and the register layout in Linux's
- *   pwm-loongson driver.
- * - References: drivers/pwm/pwm-loongson.c in Linux 6.18.
+ *   pwm-loongson driver. The pad multiplexer, the GPIO lines behind
+ *   "ls7a_gpio" and the carrier limits were measured on the same board.
+ * - References: drivers/pwm/pwm-loongson.c in Linux 6.18; Loongson 7A2000
+ *   user manual, chapters 4 and 16 (pad multiplexer, GPIO).
  */
 
 #include <linux/acpi.h>
 #include <linux/clk.h>
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/machine.h>
+#include <linux/hrtimer.h>
 #include <linux/hwmon.h>
 #include <linux/io.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/spinlock.h>
 
 #define DRV_NAME "ls7a_fan"
 #define NR_CHANNELS 4
@@ -35,7 +48,27 @@
 #define CTRL_CAPTE BIT(8)
 
 #define DEFAULT_CLOCK 50000000
-#define DEFAULT_FREQ 25000
+
+/* The PWM block and the pad multiplexer sit at fixed offsets in the bridge. */
+#define PCH_PWM_OFFSET 0xa0000
+#define PCH_CHIPCFG 0x10000
+#define PAD_REG 0x440
+#define MIN_PHASE 1000
+#define MIN_CARRIER 100
+#define MAX_CARRIER 10000
+
+static int gpio_line[NR_FANS] = { 4, 7 };
+module_param_array(gpio_line, int, NULL, 0444);
+MODULE_PARM_DESC(gpio_line,
+	 "GPIO line each fan's control pin is wired to (4,7)");
+
+static char *gpio_chip = "ls7a_gpio";
+module_param(gpio_chip, charp, 0444);
+MODULE_PARM_DESC(gpio_chip, "Label of the GPIO chip (ls7a_gpio)");
+
+static int gpio_freq = 5000;
+module_param(gpio_freq, int, 0644);
+MODULE_PARM_DESC(gpio_freq, "Software PWM carrier, 100-10000 (5000)");
 
 static int pwm_channel[NR_FANS] = { 0, 3 };
 module_param_array(pwm_channel, int, NULL, 0444);
@@ -51,7 +84,19 @@ MODULE_PARM_DESC(pulses, "Initial tachometer pulses per revolution (2)");
 
 struct ls7a_channel {
 	void __iomem *base;
+	phys_addr_t start;
 	unsigned long clk_rate;
+};
+
+struct ls7a_gpio {
+	struct gpio_desc *desc;
+	struct hrtimer timer;
+	spinlock_t lock;	/* Guards the fields below */
+	bool manual;
+	bool running;
+	bool owned;
+	bool high;
+	u8 duty;
 };
 
 /*
@@ -59,9 +104,12 @@ struct ls7a_channel {
  * once every channel it uses has been probed, under whichever came last.
  */
 static struct ls7a_channel channels[NR_CHANNELS];
+static struct ls7a_gpio gpios[NR_FANS];
 static unsigned int fan_pulses[NR_FANS];
 static struct device *hwmon;
 static DEFINE_MUTEX(lock);
+static void __iomem *pad;
+static int pad_users;
 
 static u32 chan_read(int ch, unsigned int reg)
 {
@@ -105,24 +153,192 @@ static long fan_pwm(int fan)
 	return DIV_ROUND_CLOSEST_ULL((u64)(period - low) * 255, period);
 }
 
-static void fan_set_pwm(int fan, long val)
+/*
+ * While a line drives the fan, its duty is whatever was last written, and
+ * the unit's registers are firmware's again. Reading them in that state is
+ * the only way to see what firmware wants.
+ */
+static long fan_pwm_or_cached(int fan)
+{
+	struct ls7a_gpio *g = &gpios[fan];
+	unsigned long flags;
+	bool live;
+
+	spin_lock_irqsave(&g->lock, flags);
+	live = g->running;
+	spin_unlock_irqrestore(&g->lock, flags);
+	if (live)
+		return g->duty;
+	return fan_pwm(fan);
+}
+
+/*
+ * Phases shorter than a microsecond or two are not achievable. The line is
+ * on the bridge, behind the same link as the PWM block, and every write to
+ * it costs microseconds. Stretching is what happens when asked, which was
+ * measured as a duty error of 20 points at 25 kHz, so clamping is what keeps
+ * the carrier honest. Up to about 10 kHz the error stays under a tenth of a
+ * point.
+ */
+static enum hrtimer_restart gpio_tick(struct hrtimer *timer)
+{
+	struct ls7a_gpio *g = container_of(timer, struct ls7a_gpio, timer);
+	unsigned int freq = clamp_t(unsigned int, gpio_freq, MIN_CARRIER,
+				    MAX_CARRIER);
+	u64 period = div_u64(NSEC_PER_SEC, (u64)freq);
+	u64 floor = max((u64)MIN_PHASE, period >> 10);
+	unsigned long flags;
+	u64 on, next;
+
+	spin_lock_irqsave(&g->lock, flags);
+	if (!g->running) {
+		spin_unlock_irqrestore(&g->lock, flags);
+		return HRTIMER_NORESTART;
+	}
+	if (!g->duty) {
+		g->high = false;
+		next = period;
+	} else if (g->duty >= 255) {
+		g->high = true;
+		next = period;
+	} else {
+		on = clamp_val(div64_u64(period * g->duty, 255), floor,
+			       period - floor);
+		next = g->high ? period - on : on;
+		g->high = !g->high;
+	}
+	gpiod_set_raw_value(g->desc, g->high);
+	hrtimer_forward_now(timer, ns_to_ktime(max(next, (u64)MIN_PHASE)));
+	spin_unlock_irqrestore(&g->lock, flags);
+	return HRTIMER_RESTART;
+}
+
+static void gpio_set_duty(int fan, long val)
+{
+	struct ls7a_gpio *g = &gpios[fan];
+	unsigned long flags;
+
+	spin_lock_irqsave(&g->lock, flags);
+	g->duty = val;
+	spin_unlock_irqrestore(&g->lock, flags);
+}
+
+static void gpio_start(int fan)
+{
+	struct ls7a_gpio *g = &gpios[fan];
+	unsigned long flags;
+	unsigned int freq = clamp_t(unsigned int, gpio_freq, MIN_CARRIER,
+				    MAX_CARRIER);
+
+	spin_lock_irqsave(&g->lock, flags);
+	if (!g->running) {
+		g->running = true;
+		spin_unlock_irqrestore(&g->lock, flags);
+		hrtimer_start(&g->timer, ns_to_ktime(NSEC_PER_SEC / freq),
+			      HRTIMER_MODE_REL);
+		return;
+	}
+	spin_unlock_irqrestore(&g->lock, flags);
+}
+
+/*
+ * Stopping the line and switching the pad back is what gives the pin to the
+ * PWM unit, and with it whatever firmware drives there.
+ */
+static void gpio_stop(int fan)
+{
+	struct ls7a_gpio *g = &gpios[fan];
+	unsigned long flags;
+
+	spin_lock_irqsave(&g->lock, flags);
+	g->running = false;
+	g->high = false;
+	spin_unlock_irqrestore(&g->lock, flags);
+	hrtimer_cancel(&g->timer);
+	gpiod_direction_input(g->desc);
+}
+
+/* Caller holds "lock". */
+static int pad_take(int fan, bool take)
 {
 	int ch = pwm_channel[fan];
-	u32 period = chan_read(ch, REG_PERIOD);
-	u32 ctrl = chan_read(ch, REG_CTRL);
-	u32 on;
+	struct ls7a_gpio *g = &gpios[fan];
 
-	if (!period) {
-		period = channels[ch].clk_rate / DEFAULT_FREQ;
-		chan_write(ch, period, REG_PERIOD);
+	if (take) {
+		if (g->owned)
+			return 0;
+		if (!pad) {
+			pad = ioremap(channels[ch].start - PCH_PWM_OFFSET -
+				      0x100 * ch + PCH_CHIPCFG + PAD_REG, 4);
+			if (!pad)
+				return -ENOMEM;
+		}
+		pad_users++;
+		writel(readl(pad) & ~BIT(ch), pad);
+		g->owned = true;
+		return 0;
 	}
-	on = DIV_ROUND_CLOSEST_ULL((u64)val * period, 255);
-	chan_write(ch, period - on, REG_LOW);
+	if (!g->owned)
+		return 0;
+	writel(readl(pad) | BIT(ch), pad);
+	if (!--pad_users) {
+		iounmap(pad);
+		pad = NULL;
+	}
+	g->owned = false;
+	return 0;
+}
 
-	if ((ctrl & (CTRL_EN | CTRL_OE | CTRL_RST | CTRL_CAPTE)) != CTRL_EN) {
-		ctrl &= ~(CTRL_OE | CTRL_RST | CTRL_CAPTE);
-		chan_write(ch, ctrl | CTRL_EN, REG_CTRL);
+/* Caller holds "lock". */
+static int gpio_take(int fan, bool take)
+{
+	int ret = 0;
+
+	if (take) {
+		if (!gpios[fan].desc)
+			return -ENODEV;
+		gpios[fan].duty = fan_pwm(fan);
+		/*
+		 * Driven low before the pad switches, so the fan's control
+		 * input is never left floating on its way into GPIO mode.
+		 */
+		gpiod_direction_output_raw(gpios[fan].desc, 0);
+		ret = pad_take(fan, true);
+		if (!ret)
+			gpio_start(fan);
+		return ret;
 	}
+	gpio_stop(fan);
+	return pad_take(fan, false);
+}
+
+static struct gpiod_lookup_table fan_gpios = {
+	.table = { { }, { } },
+};
+
+static int gpio_setup(struct device *dev, int fan)
+{
+	struct ls7a_gpio *g = &gpios[fan];
+	struct gpio_desc *desc;
+
+	fan_gpios.dev_id = dev_name(dev);
+	fan_gpios.table[0] = (struct gpiod_lookup)
+		GPIO_LOOKUP(gpio_chip, gpio_line[fan], NULL, GPIO_ACTIVE_HIGH);
+	gpiod_add_lookup_table(&fan_gpios);
+	desc = devm_gpiod_get(dev, NULL, GPIOD_OUT_LOW);
+	gpiod_remove_lookup_table(&fan_gpios);
+	if (IS_ERR(desc))
+		return dev_err_probe(dev, PTR_ERR(desc),
+				     "no GPIO line %d on %s\n", gpio_line[fan],
+				     gpio_chip);
+	if (gpiod_cansleep(desc))
+		return dev_err_probe(dev, -EINVAL,
+				     "GPIO line %d cannot be set from a timer\n",
+				     gpio_line[fan]);
+	spin_lock_init(&g->lock);
+	hrtimer_setup(&g->timer, gpio_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	g->desc = desc;
+	return 0;
 }
 
 static int ls7a_fan_read(struct device *dev, enum hwmon_sensor_types type,
@@ -136,7 +352,10 @@ static int ls7a_fan_read(struct device *dev, enum hwmon_sensor_types type,
 			*val = fan_pulses[channel];
 		return 0;
 	case hwmon_pwm:
-		*val = fan_pwm(channel);
+		if (attr == hwmon_pwm_enable)
+			*val = gpios[channel].manual;
+		else
+			*val = fan_pwm_or_cached(channel);
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -146,6 +365,8 @@ static int ls7a_fan_read(struct device *dev, enum hwmon_sensor_types type,
 static int ls7a_fan_write(struct device *dev, enum hwmon_sensor_types type,
 			  u32 attr, int channel, long val)
 {
+	int ret = 0;
+
 	switch (type) {
 	case hwmon_fan:
 		if (val < 1 || val > 4)
@@ -153,9 +374,28 @@ static int ls7a_fan_write(struct device *dev, enum hwmon_sensor_types type,
 		fan_pulses[channel] = val;
 		return 0;
 	case hwmon_pwm:
+		if (attr == hwmon_pwm_enable) {
+			if (val == 2)
+				return -EOPNOTSUPP;
+			if (val > 1)
+				return -EINVAL;
+			mutex_lock(&lock);
+			if (val) {
+				ret = gpio_take(channel, true);
+				if (!ret)
+					gpios[channel].manual = true;
+			} else {
+				gpios[channel].manual = false;
+				ret = gpio_take(channel, false);
+			}
+			mutex_unlock(&lock);
+			return ret;
+		}
 		if (val < 0 || val > 255)
 			return -EINVAL;
-		fan_set_pwm(channel, val);
+		if (!gpios[channel].manual)
+			return -EPERM;
+		gpio_set_duty(channel, val);
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -175,7 +415,9 @@ static const struct hwmon_channel_info *const ls7a_fan_info[] = {
 	HWMON_CHANNEL_INFO(fan,
 			   HWMON_F_INPUT | HWMON_F_PULSES,
 			   HWMON_F_INPUT | HWMON_F_PULSES),
-	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT, HWMON_PWM_INPUT),
+	HWMON_CHANNEL_INFO(pwm,
+			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE,
+			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
 	NULL
 };
 
@@ -221,17 +463,22 @@ static int ls7a_fan_probe(struct platform_device *pdev)
 	struct acpi_device *adev = ACPI_COMPANION(&pdev->dev);
 	struct device *dev = &pdev->dev;
 	unsigned long clk_rate = DEFAULT_CLOCK;
-	void __iomem *base;
+	struct resource *base;
+	void __iomem *base_addr;
 	struct clk *clk;
 	u64 uid;
+	int fan;
 	int ret = 0;
 
 	if (!adev || acpi_dev_uid_to_integer(adev, &uid) || uid >= NR_CHANNELS)
 		return dev_err_probe(dev, -ENODEV, "unknown PWM channel\n");
 
-	base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(base))
-		return PTR_ERR(base);
+	base = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!base)
+		return dev_err_probe(dev, -ENODEV, "no register window\n");
+	base_addr = devm_ioremap_resource(dev, base);
+	if (IS_ERR(base_addr))
+		return PTR_ERR(base_addr);
 
 	clk = devm_clk_get_optional_enabled(dev, NULL);
 	if (IS_ERR(clk))
@@ -241,8 +488,16 @@ static int ls7a_fan_probe(struct platform_device *pdev)
 	if (!clk_rate)
 		return dev_err_probe(dev, -EINVAL, "PWM clock rate is 0\n");
 
+	for (fan = 0; fan < NR_FANS; fan++)
+		if (pwm_channel[fan] == uid) {
+			ret = gpio_setup(dev, fan);
+			if (ret)
+				return ret;
+		}
+
 	mutex_lock(&lock);
-	channels[uid].base = base;
+	channels[uid].base = base_addr;
+	channels[uid].start = base->start;
 	channels[uid].clk_rate = clk_rate;
 	platform_set_drvdata(pdev, (void *)(uintptr_t)uid);
 
@@ -267,8 +522,12 @@ static int ls7a_fan_probe(struct platform_device *pdev)
 static void ls7a_fan_remove(struct platform_device *pdev)
 {
 	int uid = (uintptr_t)platform_get_drvdata(pdev);
+	int fan;
 
 	mutex_lock(&lock);
+	for (fan = 0; fan < NR_FANS; fan++)
+		if (pwm_channel[fan] == uid && gpios[fan].owned)
+			gpio_take(fan, false);
 	if (hwmon) {
 		hwmon_device_unregister(hwmon);
 		hwmon = NULL;
@@ -323,8 +582,19 @@ static int __init ls7a_fan_init(void)
 		pr_err(DRV_NAME ": pulses must be 1-4\n");
 		return -EINVAL;
 	}
-	for (fan = 0; fan < NR_FANS; fan++)
+	if (gpio_freq < MIN_CARRIER || gpio_freq > MAX_CARRIER) {
+		pr_err(DRV_NAME ": gpio_freq must be %u-%u\n", MIN_CARRIER,
+		       MAX_CARRIER);
+		return -EINVAL;
+	}
+	for (fan = 0; fan < NR_FANS; fan++) {
 		fan_pulses[fan] = pulses;
+		spin_lock_init(&gpios[fan].lock);
+		if (gpio_line[fan] < 0 || gpio_line[fan] > 31) {
+			pr_err(DRV_NAME ": gpio_line must be 0-31\n");
+			return -EINVAL;
+		}
+	}
 	return platform_driver_register(&ls7a_fan_driver);
 }
 

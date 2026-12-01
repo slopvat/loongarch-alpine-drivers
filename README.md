@@ -31,7 +31,8 @@ own folder and is built separately:
   under "CPU Temperature" and "Fans" came from the manuals listed below, read
   against measurements taken on that machine. The firmware's fan control, the
   pad-mux handoff and the software-PWM figures under "Fans" are measurements AI
-  took on that machine with temporary modules.
+  took on that machine, and the fan driver's GPIO control was written from
+  them.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
@@ -301,7 +302,13 @@ place and presents them as one hwmon device named "ls7a_fan":
 - **fanN_pulses:** Tachometer pulses per revolution (1 to 4) used for
   "fanN_input". The "pulses" module parameter sets the initial value for both
   fans.
-- **pwmN:** The fan's duty cycle from 0 to 255.
+- **pwmN:** The fan's duty cycle from 0 to 255, while "pwmN_enable" is 1.
+- **pwmN_enable:** 0 while firmware drives the fan, which is how the driver
+  comes up, and 1 while the driver does. Writing 1 moves the channel's pad to
+  its GPIO line and runs the fan from a timer there. Writing 0 stops the timer,
+  puts the pad back on the PWM unit and refuses stores to "pwmN". Writing 2,
+  the hardware monitoring interface's automatic mode, is refused with
+  EOPNOTSUPP because nothing here closes a loop.
 
 The channel registers hold the time the output is off, so the driver converts
 between that and the duty cycle. Loading or unloading the driver doesn't change
@@ -384,8 +391,29 @@ tenth of a point, so a software PWM worth using sits near 5 kHz rather than 25
 kHz. Two timer callbacks per period costs nothing measurable, and the
 tachometer is a separate channel in the PWM block, so "fan1_input" keeps
 reporting throughout. Below roughly 35 % duty the fan sits at its minimum
-whatever drives it. All of this was measured with a throwaway module; the
-driver does not implement it.
+whatever drives it.
+
+**Manual control runs the pin from GPIO, not from the PWM unit**, because
+firmware writes the unit's registers too and would take the fan back. Writing
+1 to "pwmN_enable" switches that channel's pad over to its GPIO line (the
+datasheet pairs PWM0 with GPIO04 through PWM3 with GPIO07) and pulses it from a
+timer at "gpio_freq" hertz, 5000 by default and writable while loaded; the
+lines are requested from "ls7a_gpio", so "/sys/kernel/debug/gpio" shows the
+line held by the channel's device, its direction "out" while enabled and back
+to "in" once handed back. "gpio_chip" and "gpio_line" select the line on boards
+wired differently. Reading "pwmN" tells the two states apart. While enabled it
+is the duty the driver holds, and while disabled it is what firmware has in the
+channel, which is what moves by itself above about 40 °C.
+
+Measured on the machine, one minute of load on all 8 CPUs with the duty held at
+153: "pwm1" stayed 153 from 38 °C to 51 °C and the fan stayed between 3,132 and
+3,225 RPM. With "pwm1_enable" written 0 the same load took "pwm1" from 107 to
+143 as the temperature went from 39 to 51 °C and the fan with it, and cooling
+left it at 97 and 1,772 RPM. The speeds are the ones the PWM unit gives: duty
+153 ran the fan at 3,225 RPM against the unit's 3,129 at the same duty, and
+200 gave 4,137. Switching the pad happens with the line already driven low, so
+the fan's control input never floats, and handing it back returns the line to
+input, which is how firmware leaves it.
 
 Holding a duty cycle in the register instead is a race, and a winnable one: a
 kernel thread writing every 2 ms kept its own value in 144 of 147 samples, so
@@ -412,19 +440,22 @@ were for minutes, so a written value survives while the CPU is cool.
 
 ### Setting the Fan Speed ###
 
-The files are in the "ls7a_fan" hwmon directory, whose number varies. This sets
-the first fan to 50%:
+The files are in the "ls7a_fan" hwmon directory, whose number varies. This
+takes the first fan away from firmware and sets it to 50%:
 
     $ cd "$(dirname "$(grep -l ls7a_fan /sys/class/hwmon/hwmon*/name)")"
-    $ cat pwm1 fan1_input
-    92
-    1575
+    $ cat pwm1_enable pwm1 fan1_input
+    0
+    97
+    1727
+    $ echo 1 > pwm1_enable
     $ echo 128 > pwm1
     $ cat fan1_input
-    2547
+    2596
 
-The setting doesn't survive a reboot; the firmware sets its own duty cycle at
-boot.
+While "pwm1_enable" is 0, a store to "pwm1" is refused with EPERM, because
+firmware owns the channel. The setting doesn't survive a reboot. The driver
+comes up with control disabled and firmware sets its own duty cycle at boot.
 
 PC Speaker (beeper/)
 --------------------
