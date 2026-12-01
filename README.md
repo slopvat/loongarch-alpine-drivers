@@ -160,11 +160,11 @@ reading per package and none per core. Nothing here has been compared against
 a temperature shown by the firmware setup screen.
 
 An idling CPU gives the cooler so little heat that the fan moves its
-temperature by only about 2.9 °C: after five minutes at each duty cycle the
-package held 36.0 °C at 1,125 RPM and 33.1 °C at 4,725 RPM. Through IOCSR
-0x428 that difference is one or two counts of a register that also jumps by one
-degree at random, which is how a fan set to full speed comes to look like it
-is doing nothing.
+temperature by only about 2.9 °C: after five minutes at each setting the
+package held 36.0 °C at duty 0, where the fan sits at its minimum speed, and
+33.1 °C at duty 255. Through IOCSR 0x428 that difference is one or two counts
+of a register that also jumps by one degree at random, which is how a fan set
+to full speed comes to look like it is doing nothing.
 
 CPU Frequency Scaling (cpufreq/)
 --------------------------------
@@ -326,13 +326,14 @@ the first channel's duty by about 5 counts for every degree of the CPU's
 temperature — up while the CPU warms and down while it cools — and stops once
 the reading settles. It is not Linux: nothing shows up in "ps" or
 "/proc/kallsyms" while the duty moves, the DSDT has no thermal or fan method,
-and the registers still move after every driver that could write them is
-unloaded. Neither the 3A6000 nor the LS7A2000 manual describes a bridge
-feature that would do this, so firmware is writing the channel behind the
-driver's back. A duty cycle set in "pwm1" holds while the CPU is cool or while
-the written value is at least what firmware wants, but a low value under load
-climbs by itself: starting from 0 at 2.5 GHz on all 8 CPUs it reached 153 as
-the temperature went from 42 to 52 °C, and fell back on its own afterwards.
+and with all four channels unbound from "loongson_ls7a_fan" the registers are
+still rewritten through a load run, with only a reader mapped. Neither the
+3A6000 nor the LS7A2000 manual describes a bridge feature that would do this,
+so firmware is writing the channel behind the driver's back. A duty cycle set
+in "pwm1" holds while the CPU is cool or while the written value is at least
+what firmware wants, but a low value under load climbs by itself: starting
+from 0 at 2.5 GHz on all 8 CPUs it reached 153 as the temperature went from 42
+to 52 °C, and fell back on its own afterwards.
 To keep a duty cycle under load, write it again on a timer.
 
 **Files:**
