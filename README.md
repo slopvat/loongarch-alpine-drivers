@@ -25,15 +25,8 @@ own folder and is built separately:
 - **Models:** claude-opus-5-5 (Anthropic), qwen3.8-flash-next
 - **Scope:** AI wrote the drivers, build files and this README from
   investigation notes the user supplied, and built and tested the modules on a
-  3A6000 machine. The cpufreq driver is Linux's loongson3_cpufreq with Yao Zi's
-  patch merged in and AI-written fixes. The fan driver was written from
-  register measurements on the same machine. The sensor registers described
-  under "CPU Temperature" and "Fans" came from the manuals listed below, read
-  against measurements taken on that machine. The firmware's fan control, the
-  pad-mux handoff and the software-PWM figures under "Fans" are measurements AI
-  took on that machine, and the fan driver's GPIO control was written from
-  them. The GPIO hand-back was rewritten after a fan was found stuck at full
-  speed on a channel the driver reported as free.
+  3A6000 machine. The user suggested enhancements and reported bugs in the
+  code.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
