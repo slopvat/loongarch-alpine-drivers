@@ -32,7 +32,8 @@ own folder and is built separately:
   against measurements taken on that machine. The firmware's fan control, the
   pad-mux handoff and the software-PWM figures under "Fans" are measurements AI
   took on that machine, and the fan driver's GPIO control was written from
-  them.
+  them. The GPIO hand-back was rewritten after a fan was found stuck at full
+  speed on a channel the driver reported as free.
 - **References:**
   - "LoongArch: Add CPU HWMon platform driver" v2:
     <https://lwn.net/Articles/905092/>
@@ -306,9 +307,11 @@ place and presents them as one hwmon device named "ls7a_fan":
 - **pwmN_enable:** 0 while firmware drives the fan, which is how the driver
   comes up, and 1 while the driver does. Writing 1 moves the channel's pad to
   its GPIO line and runs the fan from a timer there. Writing 0 stops the timer,
-  puts the pad back on the PWM unit and refuses stores to "pwmN". Writing 2,
-  the hardware monitoring interface's automatic mode, is refused with
-  EOPNOTSUPP because nothing here closes a loop.
+  puts the pad back on the PWM unit and refuses stores to "pwmN". Giving the
+  channel back reads the multiplexer register instead of the driver's own
+  record, so a channel left switched over by an earlier instance is recovered.
+  Writing 2, the hardware monitoring interface's automatic mode, is refused
+  with EOPNOTSUPP because nothing here closes a loop.
 
 The channel registers hold the time the output is off, so the driver converts
 between that and the duty cycle. Loading or unloading the driver doesn't change
@@ -420,6 +423,19 @@ left it at 97 and 1,772 RPM. The speeds are the ones the PWM unit gives. Duty
 gave 4,137. Switching the pad happens with the line already driven low, so the
 fan's control input never floats, and handing it back returns the line to
 input, which is how firmware leaves it.
+
+Who drives the pin is settled by the multiplexer register, so both ends of the
+handoff act on that register rather than on a record of who holds the channel.
+The difference shows up when the two disagree. A pin left on its GPIO line with
+no timer behind it holds whatever level it last had, and nothing else can move
+it. Cycling "pwm2_enable" produced that state once and left fan 2 at 6,568 RPM
+while "pwm2_enable" read 0, with the fan at full speed as the CPU cooled and
+through further writes of 0, until the machine was rebooted. How the register
+and the record came apart was not reproduced. A write of 0 now restores the pad
+from the register even when this instance never took the channel, and loading
+the driver restores any pad it finds on its GPIO line, driving the line low
+first so the fan is never floated on the way. A load that finds one says "pin
+left under GPIO control, handing it back".
 
 Holding a duty cycle in the register instead is a race, and a winnable one. A
 kernel thread writing every 2 ms kept its own value in 144 of 147 samples, so a

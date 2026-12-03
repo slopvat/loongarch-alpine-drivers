@@ -109,7 +109,6 @@ static unsigned int fan_pulses[NR_FANS];
 static struct device *hwmon;
 static DEFINE_MUTEX(lock);
 static void __iomem *pad;
-static int pad_users;
 
 static u32 chan_read(int ch, unsigned int reg)
 {
@@ -255,69 +254,85 @@ static void gpio_stop(int fan)
 	g->high = false;
 	spin_unlock_irqrestore(&g->lock, flags);
 	hrtimer_cancel(&g->timer);
-	gpiod_direction_input(g->desc);
+	if (g->desc)
+		gpiod_direction_input(g->desc);
 }
 
-/* Caller holds "lock". */
-static int pad_take(int fan, bool take)
+/*
+ * One mapping for the module's lifetime, so handing a pin back never depends
+ * on a mapping that another fan's bookkeeping might have released.
+ * Caller holds "lock".
+ */
+static int pad_map(phys_addr_t start, int ch)
+{
+	if (pad)
+		return 0;
+	if (!start)
+		return -ENODEV;
+	pad = ioremap(start - PCH_PWM_OFFSET - 0x100 * ch + PCH_CHIPCFG +
+		      PAD_REG, 4);
+	return pad ? 0 : -ENOMEM;
+}
+
+static void pad_set(int ch, bool to_unit)
+{
+	u32 v = readl(pad);
+
+	if (to_unit)
+		v |= BIT(ch);
+	else
+		v &= ~BIT(ch);
+	writel(v, pad);
+}
+
+static bool pad_is_gpio(int ch)
+{
+	return !(readl(pad) & BIT(ch));
+}
+
+/*
+ * Handing back restores the mux whether or not this instance believes it owns
+ * the pin, so a channel left muxed by an earlier instance, or by a write that
+ * stopped halfway, recovers on the next disable.
+ * Caller holds "lock".
+ */
+static int gpio_take(int fan, bool take)
 {
 	int ch = pwm_channel[fan];
 	struct ls7a_gpio *g = &gpios[fan];
+	int ret = pad_map(channels[ch].start, ch);
 
-	if (take) {
-		if (g->owned)
-			return 0;
-		if (!pad) {
-			pad = ioremap(channels[ch].start - PCH_PWM_OFFSET -
-				      0x100 * ch + PCH_CHIPCFG + PAD_REG, 4);
-			if (!pad)
-				return -ENOMEM;
-		}
-		pad_users++;
-		writel(readl(pad) & ~BIT(ch), pad);
-		g->owned = true;
-		return 0;
-	}
-	if (!g->owned)
-		return 0;
-	writel(readl(pad) | BIT(ch), pad);
-	if (!--pad_users) {
-		iounmap(pad);
-		pad = NULL;
-	}
-	g->owned = false;
-	return 0;
-}
-
-/* Caller holds "lock". */
-static int gpio_take(int fan, bool take)
-{
-	int ret = 0;
-
-	if (take) {
-		if (!gpios[fan].desc)
-			return -ENODEV;
-		gpios[fan].duty = fan_pwm(fan);
-		/*
-		 * Driven low before the pad switches, so the fan's control
-		 * input is never left floating on its way into GPIO mode.
-		 */
-		gpiod_direction_output_raw(gpios[fan].desc, 0);
-		ret = pad_take(fan, true);
-		if (!ret)
-			gpio_start(fan);
+	if (ret)
 		return ret;
+	if (!g->desc)
+		return -ENODEV;
+	if (!take) {
+		g->manual = false;
+		g->owned = false;
+		gpio_stop(fan);
+		pad_set(ch, true);
+		return 0;
 	}
-	gpio_stop(fan);
-	return pad_take(fan, false);
+	g->duty = fan_pwm(fan);
+	/*
+	 * Driven low before the pad switches, so the fan's control input is
+	 * never left floating on its way into GPIO mode.
+	 */
+	gpiod_direction_output_raw(g->desc, 0);
+	pad_set(ch, false);
+	g->owned = true;
+	g->manual = true;
+	gpio_start(fan);
+	return 0;
 }
 
 static struct gpiod_lookup_table fan_gpios = {
 	.table = { { }, { } },
 };
 
-static int gpio_setup(struct device *dev, int fan)
+static int gpio_setup(struct device *dev, int fan, phys_addr_t start)
 {
+	int ch = pwm_channel[fan];
 	struct ls7a_gpio *g = &gpios[fan];
 	struct gpio_desc *desc;
 
@@ -325,7 +340,7 @@ static int gpio_setup(struct device *dev, int fan)
 	fan_gpios.table[0] = (struct gpiod_lookup)
 		GPIO_LOOKUP(gpio_chip, gpio_line[fan], NULL, GPIO_ACTIVE_HIGH);
 	gpiod_add_lookup_table(&fan_gpios);
-	desc = devm_gpiod_get(dev, NULL, GPIOD_OUT_LOW);
+	desc = devm_gpiod_get(dev, NULL, GPIOD_IN);
 	gpiod_remove_lookup_table(&fan_gpios);
 	if (IS_ERR(desc))
 		return dev_err_probe(dev, PTR_ERR(desc),
@@ -338,6 +353,20 @@ static int gpio_setup(struct device *dev, int fan)
 	spin_lock_init(&g->lock);
 	hrtimer_setup(&g->timer, gpio_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	g->desc = desc;
+	/*
+	 * A pin left muxed to GPIO by a previous instance of this driver
+	 * would keep the fan stuck wherever the line was last driven, and
+	 * nothing else would ever give it back.
+	 */
+	mutex_lock(&lock);
+	if (!pad_map(start, ch) && pad_is_gpio(ch)) {
+		pr_info(DRV_NAME ": fan%d pin left under GPIO control, handing it back\n",
+			fan + 1);
+		gpiod_direction_output_raw(desc, 0);
+		pad_set(ch, true);
+		gpiod_direction_input(desc);
+	}
+	mutex_unlock(&lock);
 	return 0;
 }
 
@@ -380,14 +409,7 @@ static int ls7a_fan_write(struct device *dev, enum hwmon_sensor_types type,
 			if (val > 1)
 				return -EINVAL;
 			mutex_lock(&lock);
-			if (val) {
-				ret = gpio_take(channel, true);
-				if (!ret)
-					gpios[channel].manual = true;
-			} else {
-				gpios[channel].manual = false;
-				ret = gpio_take(channel, false);
-			}
+			ret = gpio_take(channel, val);
 			mutex_unlock(&lock);
 			return ret;
 		}
@@ -490,7 +512,7 @@ static int ls7a_fan_probe(struct platform_device *pdev)
 
 	for (fan = 0; fan < NR_FANS; fan++)
 		if (pwm_channel[fan] == uid) {
-			ret = gpio_setup(dev, fan);
+			ret = gpio_setup(dev, fan, base->start);
 			if (ret)
 				return ret;
 		}
@@ -601,6 +623,8 @@ static int __init ls7a_fan_init(void)
 static void __exit ls7a_fan_exit(void)
 {
 	platform_driver_unregister(&ls7a_fan_driver);
+	if (pad)
+		iounmap(pad);
 }
 
 module_init(ls7a_fan_init);
