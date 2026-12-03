@@ -325,20 +325,26 @@ pulses per revolution, which a tachometer confirmed:
     ----------   ----   ----   ----   ----   ----   ----   ----
     RPM          4781   4539   3740   2524   1240   1134   1103
 
-The fan never stops: below about 20%, it stays at its minimum speed. The
-firmware's setting, 36%, ran it at about 1,600 RPM. The pairing of channels 2
-and 3 with the second header and what the measured period reads after a fan
-stops have not been verified.
+The fan never stops. Below about 20%, it stays at its minimum speed. The
+firmware's setting, 36%, ran it at about 1,600 RPM. A second fan on the other
+header confirmed the pairing of channel 3 with the drive pin and channel 2 with
+the tachometer. Duty 0, 128 and 255 gave 555, 3,881 and 6,511 RPM, and its
+speed was read while the duty was held. What the measured period reads after a
+fan stops has not been verified.
 
 **Firmware shares the control register.** Above roughly 40 °C something walks
-the first channel's duty by about 5 counts for every degree of the CPU's
-temperature — up while the CPU warms and down while it cools — and stops once
-the reading settles. It is not Linux: nothing shows up in "ps" or
+both channels' duty by about 5 counts for every degree of the CPU's temperature
+— up while the CPU warms and down while it cools — and stops once the reading
+settles. The number is the same on both headers. Through a ramp from 34 to 48
+°C sampled every two seconds, "pwm1" and "pwm2" were equal in all 120 samples,
+stepping 51, 61, 77, 82, 87, 102, 107, 112, 117, 122 and 128 together and
+unwinding the same way, so a chassis fan follows the CPU's temperature rather
+than anything in the case. It is not Linux. Nothing shows up in "ps" or
 "/proc/kallsyms" while the duty moves, the DSDT has no thermal or fan method,
 and with all four channels unbound from "loongson_ls7a_fan" the registers are
 still rewritten through a load run, with only a reader mapped. It acts in well
 under half a second, and while working it re-initializes the bridge's own
-temperature sensor: a single write to that sensor's config register at 0x400
+temperature sensor. A single write to that sensor's config register at 0x400
 was back to its old value within 500 ms. Neither the 3A6000 nor the LS7A2000
 manual describes a bridge feature that would do this, the firmware's setup
 variables contain no fan option, and 461 MiB of reserved memory holds no duty
@@ -347,12 +353,12 @@ behind the driver.
 
 Its temperature does not come from the bridge's sensor block. Holding that
 block in voltage mode (config bits 3:2 to 10, which sets the mode flag at
-status bit 48 and puts 1.233 V where the temperature field was) for 150
-seconds left the staircase running step for step: the duty went 0, 117, 128,
-133, 138, 143, 148 as the CPU crossed 47 to 52 °C. The block's powerdown bit
-is not a switch either: it is set in the normal working state, and that
-block's interrupt outputs are disabled with only a 63 °C threshold left in the
-control register.
+status bit 48 and puts 1.233 V where the temperature field was) for 150 seconds
+left the staircase running step for step. The duty went 0, 117, 128, 133, 138,
+143, 148 as the CPU crossed 47 to 52 °C. The block's powerdown bit is not a
+switch either. It is set in the normal working state, and that block's
+interrupt outputs are disabled with only a 63 °C threshold left in the control
+register.
 
 **Turning it off means taking the pin away.** The pad multiplexer is the
 chip-config register at 0x10010440 (Linux's own LS7A map puts that block at
@@ -370,9 +376,9 @@ firmware's writes then miss it:
     low             1,109 RPM, the fan's minimum
     mux restored    1,108 RPM at duty 0, 4,853 RPM at 255, as before
 
-Drive the pin before switching the multiplexer so it never floats, and put
-bit 0 back to hand the channel over. This is the only way found that stops the
-firmware's control without racing it: it went on writing the duty register and
+Drive the pin before switching the multiplexer so it never floats, and put bit
+0 back to hand the channel over. This is the only way found that stops the
+firmware's control without racing it. It went on writing the duty register and
 the sensor config through the whole test and never touched the multiplexer.
 "/dev/mem" does not reach the chip-config block, where reads return no data, so
 this needs a kernel component.
@@ -380,10 +386,10 @@ this needs a kernel component.
 Speed control survives the handoff, because the pin can be pulsed. An hrtimer
 toggling bit 4 asked for 15, 30 and 75 % of the period at 5 kHz and delivered
 15.1, 30.1 and 75.2 %, measured from the edges themselves. The carrier hardly
-matters, since the fan's own driver integrates the current: duties of 45, 60
+matters, since the fan's own driver integrates the current. Duties of 45, 60
 and 75 % gave 2,248, 3,207 and 3,987 RPM at 5 kHz and 2,210, 3,125 and 3,990
 RPM at 200 Hz, against the PWM unit's 1,891 RPM at 40 %, 3,129 at 60 % and
-4,068 at 80 %. The limit is the bridge, not the fan: writing that GPIO costs
+4,068 at 80 %. The limit is the bridge, not the fan. Writing that GPIO costs
 microseconds, so a phase shorter than about 14 µs stretches and the duty that
 arrives is not the one asked for. At the unit's 25 kHz a requested 15 % came
 out as 35 % and 75 % as 65 %, while at 10 kHz and below the error stays under a
@@ -406,20 +412,20 @@ is the duty the driver holds, and while disabled it is what firmware has in the
 channel, which is what moves by itself above about 40 °C.
 
 Measured on the machine, one minute of load on all 8 CPUs with the duty held at
-153: "pwm1" stayed 153 from 38 °C to 51 °C and the fan stayed between 3,132 and
+153. "pwm1" stayed 153 from 38 °C to 51 °C and the fan stayed between 3,132 and
 3,225 RPM. With "pwm1_enable" written 0 the same load took "pwm1" from 107 to
 143 as the temperature went from 39 to 51 °C and the fan with it, and cooling
-left it at 97 and 1,772 RPM. The speeds are the ones the PWM unit gives: duty
-153 ran the fan at 3,225 RPM against the unit's 3,129 at the same duty, and
-200 gave 4,137. Switching the pad happens with the line already driven low, so
-the fan's control input never floats, and handing it back returns the line to
+left it at 97 and 1,772 RPM. The speeds are the ones the PWM unit gives. Duty
+153 ran the fan at 3,225 RPM against the unit's 3,129 at the same duty, and 200
+gave 4,137. Switching the pad happens with the line already driven low, so the
+fan's control input never floats, and handing it back returns the line to
 input, which is how firmware leaves it.
 
-Holding a duty cycle in the register instead is a race, and a winnable one: a
-kernel thread writing every 2 ms kept its own value in 144 of 147 samples, so
-a timer that re-asserts "pwm1" wins most of the time. A userspace timer is far
+Holding a duty cycle in the register instead is a race, and a winnable one. A
+kernel thread writing every 2 ms kept its own value in 144 of 147 samples, so a
+timer that re-asserts "pwm1" wins most of the time. A userspace timer is far
 slower than that. The controller only moves the register around the CPU's
-whole-degree steps, though: at a steady 36 °C it left 0, 82 and 255 where they
+whole-degree steps, though. At a steady 36 °C it left 0, 82 and 255 where they
 were for minutes, so a written value survives while the CPU is cool.
 
 **Files:**
