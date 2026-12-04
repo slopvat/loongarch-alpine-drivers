@@ -1,9 +1,0 @@
-#!/bin/sh
-# AI Disclosure: AI-generated (claude-opus-5-5). OpenRC local.d script that
-# switches every cpufreq policy to schedutil at boot; Alpine's kernel
-# defaults to the performance governor, which never lowers the clock.
-for policy in /sys/devices/system/cpu/cpufreq/policy*; do
-	if [ -w "$policy/scaling_governor" ]; then
-		echo schedutil > "$policy/scaling_governor"
-	fi
-done

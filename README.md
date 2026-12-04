@@ -99,12 +99,11 @@ verification failed"). Alpine kernels don't enforce signatures.
 - **uninstall-hwmon, uninstall-cpufreq, uninstall-fan, uninstall-beeper,
   uninstall-thermal, uninstall-flash:** Unload one module, then remove it and
   its configuration files. "uninstall-cpufreq" loads the stock
-  "loongson3_cpufreq" again and leaves the OpenRC "local" service in the
-  default runlevel. "uninstall-fan" loads "pwm_loongson" again.
+  "loongson3_cpufreq" again. "uninstall-fan" loads "pwm_loongson" again.
 
 The install locations can be changed with "SRC_DIR" (default "/usr/src"),
-"MODULES_LOAD_DIR" ("/etc/modules-load.d"), "MODPROBE_DIR" ("/etc/modprobe.d")
-and "LOCAL_DIR" ("/etc/local.d").
+"MODULES_LOAD_DIR" ("/etc/modules-load.d") and "MODPROBE_DIR"
+("/etc/modprobe.d").
 
   [akms]: https://github.com/jirutka/akms
 
@@ -211,16 +210,12 @@ turn with the userspace governor, and time a fixed loop on that CPU.
 - **Makefile, AKMBUILD:** Build file and akms recipe.
 - **loongson3-cpufreq-smc0.conf:** Blacklists the stock driver and sets the
   level list measured above when installed in "/etc/modprobe.d".
-- **cpufreq-governor.start:** Switches every policy to schedutil at boot when
-  installed in "/etc/local.d" with the OpenRC "local" service in the default
-  runlevel. Alpine's kernel defaults to the performance governor, which never
-  lowers the clock.
 
 **Installation:**
 
-"install-cpufreq" also adds the OpenRC "local" service to the default runlevel
-so that the governor script runs at boot, unloads the stock
-"loongson3_cpufreq" and runs the governor script once.
+"install-cpufreq" unloads the stock "loongson3_cpufreq" if it is loaded.
+Nothing installed here selects a governor, so every policy keeps the
+performance governor that Alpine's kernel starts it with.
 
     $ make install-cpufreq
     ...
@@ -240,14 +235,14 @@ there is no "cpuinfo_cur_freq".
 
     $ cd /sys/devices/system/cpu/cpufreq
     $ grep . policy*/scaling_governor policy*/scaling_cur_freq
-    policy0/scaling_governor:schedutil
-    policy2/scaling_governor:schedutil
-    policy4/scaling_governor:schedutil
-    policy6/scaling_governor:schedutil
-    policy0/scaling_cur_freq:312500
-    policy2/scaling_cur_freq:312500
-    policy4/scaling_cur_freq:312500
-    policy6/scaling_cur_freq:312500
+    policy0/scaling_governor:performance
+    policy2/scaling_governor:performance
+    policy4/scaling_governor:performance
+    policy6/scaling_governor:performance
+    policy0/scaling_cur_freq:2500000
+    policy2/scaling_cur_freq:2500000
+    policy4/scaling_cur_freq:2500000
+    policy6/scaling_cur_freq:2500000
     $ cat policy0/scaling_available_frequencies
     2500000 2187500 1875000 1562500 312500
 
@@ -277,8 +272,7 @@ MHz:
     $ cat scaling_cur_freq
     1562500
 
-None of these settings survive a reboot. To keep one, add it to
-"/etc/local.d/cpufreq-governor.start".
+None of these settings survive a reboot.
 
 Fans (fan/)
 -----------

@@ -12,7 +12,6 @@
 SRC_DIR = /usr/src
 MODULES_LOAD_DIR = /etc/modules-load.d
 MODPROBE_DIR = /etc/modprobe.d
-LOCAL_DIR = /etc/local.d
 
 all: hwmon cpufreq fan beeper thermal flash
 
@@ -56,17 +55,14 @@ install-cpufreq:
 	install -m 644 loongson3_cpufreq_smc0.c Makefile AKMBUILD \
 		"$(SRC_DIR)/$$modname-$$modver/" && \
 	akms install -r "$(SRC_DIR)/$$modname-$$modver"
-	install -d $(MODPROBE_DIR) $(LOCAL_DIR)
+	install -d $(MODPROBE_DIR)
 	install -m 644 cpufreq/loongson3-cpufreq-smc0.conf $(MODPROBE_DIR)/
-	install -m 755 cpufreq/cpufreq-governor.start $(LOCAL_DIR)/
-	rc-update add local default
 	for module in loongson3_cpufreq loongson3_cpufreq_smc0; do \
 		if [ -d "/sys/module/$$module" ]; then \
 			rmmod "$$module" || exit; \
 		fi; \
 	done
 	modprobe loongson3_cpufreq_smc0
-	$(LOCAL_DIR)/cpufreq-governor.start
 
 # pwm-loongson holds the PWM channels until it is unloaded; neither driver
 # changes the fans' duty cycle when it is loaded or unloaded.
@@ -136,8 +132,7 @@ uninstall-hwmon:
 	rm -rf "$(SRC_DIR)/$$modname-$$modver"
 	rm -f $(MODULES_LOAD_DIR)/loongson-cpu-hwmon.conf
 
-# Leaves the OpenRC "local" service in the default runlevel, since other
-# scripts in LOCAL_DIR may rely on it, and loads the stock driver back.
+# Loads the stock driver back.
 uninstall-cpufreq:
 	if [ -d /sys/module/loongson3_cpufreq_smc0 ]; then \
 		rmmod loongson3_cpufreq_smc0; \
@@ -146,7 +141,6 @@ uninstall-cpufreq:
 	akms uninstall "$$modname" && \
 	rm -rf "$(SRC_DIR)/$$modname-$$modver"
 	rm -f $(MODPROBE_DIR)/loongson3-cpufreq-smc0.conf
-	rm -f $(LOCAL_DIR)/cpufreq-governor.start
 	modprobe loongson3_cpufreq
 
 uninstall-fan:
